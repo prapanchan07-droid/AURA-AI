@@ -12,3 +12,15 @@ export interface ChatMessageResponse {
   content: string
   created_at: string
 }
+
+export interface ChatHistoryMessage {
+  message_id: string
+  role: 'user' | 'assistant'
+  content: string
+  created_at: string
+}
+
+export interface ChatHistoryResponse {
+  conversation_id: string
+  messages: ChatHistoryMessage[]
+}

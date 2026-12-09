@@ -1,14 +1,43 @@
-from datetime import datetime, timezone
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from aura_api.conversations import (
+    ConversationNotFound,
+    ConversationRepository,
+    InMemoryConversationRepository,
+    MessageRole,
+)
+from aura_api.postgres import PostgresConversationRepository
 from aura_api.providers.chat import ChatProvider, EchoChatProvider
 
-app = FastAPI(title="AURA AI API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    database_url = os.getenv("AURA_DATABASE_URL")
+    if database_url:
+        repository: ConversationRepository = await PostgresConversationRepository.connect(
+            database_url
+        )
+    else:
+        repository = InMemoryConversationRepository()
+    app.state.conversation_repository = repository
+    try:
+        yield
+    finally:
+        close = getattr(repository, "close", None)
+        if close is not None:
+            await close()
+
+
+app = FastAPI(title="AURA AI API", version="0.3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -21,7 +50,7 @@ app.add_middleware(
 class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "aura-api"
-    version: str = "0.1.0"
+    version: str = "0.3.0"
 
 
 class ChatMessageRequest(BaseModel):
@@ -50,12 +79,32 @@ class ChatMessageResponse(BaseModel):
     created_at: datetime
 
 
+class ChatHistoryMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: UUID
+    role: MessageRole
+    content: str
+    created_at: datetime
+
+
+class ChatHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    messages: list[ChatHistoryMessage]
+
+
 chat_provider: ChatProvider = EchoChatProvider()
 
 
 def get_chat_provider() -> ChatProvider:
     """Return the active adapter; replace this dependency to configure a provider."""
     return chat_provider
+
+
+def get_conversation_repository(request: Request) -> ConversationRepository:
+    return request.app.state.conversation_repository
 
 
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["health"])
@@ -72,13 +121,54 @@ async def get_health() -> HealthResponse:
 async def create_chat_message(
     request: ChatMessageRequest,
     provider: ChatProvider = Depends(get_chat_provider),
+    repository: ConversationRepository = Depends(get_conversation_repository),
 ) -> ChatMessageResponse:
     """Create an assistant reply through the configured provider interface."""
+    if request.conversation_id is not None:
+        existing_messages = await repository.read_messages(request.conversation_id)
+        if existing_messages is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
     content = await provider.reply(request.message, request.locale)
+    try:
+        conversation_id, _, assistant_message = await repository.store_exchange(
+            request.conversation_id,
+            request.message,
+            content,
+            request.locale,
+        )
+    except ConversationNotFound as error:
+        raise HTTPException(status_code=404, detail="Conversation not found") from error
     return ChatMessageResponse(
-        conversation_id=request.conversation_id or uuid4(),
-        message_id=uuid4(),
+        conversation_id=conversation_id,
+        message_id=assistant_message.message_id,
         role="assistant",
-        content=content,
-        created_at=datetime.now(timezone.utc),
+        content=assistant_message.content,
+        created_at=assistant_message.created_at,
+    )
+
+
+@app.get(
+    "/api/v1/chat/conversations/{conversation_id}/messages",
+    response_model=ChatHistoryResponse,
+    tags=["chat"],
+)
+async def get_chat_history(
+    conversation_id: UUID,
+    repository: ConversationRepository = Depends(get_conversation_repository),
+) -> ChatHistoryResponse:
+    """Return the stored messages for a conversation in chronological order."""
+    messages = await repository.read_messages(conversation_id)
+    if messages is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return ChatHistoryResponse(
+        conversation_id=conversation_id,
+        messages=[
+            ChatHistoryMessage(
+                message_id=message.message_id,
+                role=message.role,
+                content=message.content,
+                created_at=message.created_at,
+            )
+            for message in messages
+        ],
     )

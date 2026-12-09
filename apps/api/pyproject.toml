@@ -9,6 +9,7 @@ description = "FastAPI service for AURA AI"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi[standard]>=0.165,<0.166",
+  "asyncpg>=0.31,<1",
 ]
 
 [project.optional-dependencies]

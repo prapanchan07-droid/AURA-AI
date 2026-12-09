@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AURA AI API
-  version: 0.2.0
-  description: Shared API contract for the AURA AI starter and chat milestone.
+  version: 0.3.0
+  description: Shared API contract for the AURA AI starter and persistent chat milestone.
 servers:
   - url: http://localhost:8000
 paths:
@@ -29,6 +29,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidationError'
+        '404':
+          description: The supplied conversation ID does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
+  /api/v1/chat/conversations/{conversation_id}/messages:
+    get:
+      operationId: getChatHistory
+      summary: Retrieve a conversation's stored messages in chronological order.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The conversation and its stored messages.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatHistoryResponse'
+        '404':
+          description: The conversation does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
   /api/v1/health:
     get:
       operationId: getHealth
@@ -80,6 +110,41 @@ components:
         created_at:
           type: string
           format: date-time
+    ChatHistoryMessage:
+      type: object
+      additionalProperties: false
+      required: [message_id, role, content, created_at]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ChatHistoryResponse:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, messages]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatHistoryMessage'
+    NotFoundError:
+      type: object
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail:
+          type: string
     ValidationError:
       type: object
       description: FastAPI validation error envelope.
@@ -103,4 +168,4 @@ components:
           const: aura-api
         version:
           type: string
-          const: 0.1.0
+          const: 0.3.0

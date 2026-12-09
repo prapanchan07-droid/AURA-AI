@@ -42,7 +42,15 @@ The web app is at <http://localhost:5173>. The API health route is <http://local
 
 ## Chat milestone
 
-Send `POST /api/v1/chat/messages` with a `message` and optional `locale`. The response includes a `conversation_id`; pass it on later requests to continue that conversation. The starter uses a credential-free echo adapter behind the `ChatProvider` interface. Replace that adapter when an LLM provider is selected; do not put provider secrets in this repository.
+Send `POST /api/v1/chat/messages` with a `message` and optional `locale`. The response includes a `conversation_id`; pass it on later requests to continue that conversation. `GET /api/v1/chat/conversations/{conversation_id}/messages` returns the stored transcript. The web client remembers the active conversation ID locally and restores its transcript when reopened.
+
+The starter uses a credential-free echo adapter behind the `ChatProvider` interface. It does not call an external LLM. Conversation storage uses an in-memory repository when `AURA_DATABASE_URL` is unset; that mode loses history when the API process restarts. For PostgreSQL or Supabase persistence:
+
+1. Copy `.env.example` to `.env` and set `AURA_DATABASE_URL` to your database connection string.
+2. Apply `apps/api/migrations/0001_conversation_storage.sql` using the database SQL console or `psql`.
+3. Start the API with `python -m uvicorn aura_api.main:app --reload --port 8000 --env-file .env`.
+
+Never commit `.env` or provider credentials. The chat API does not yet include user authentication, so use it only in a private development environment until the auth module is added.
 
 ## Agent workflow
 

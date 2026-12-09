@@ -1,10 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ChatApiError, ChatConnectionError, sendChatMessage } from './api/chat'
+import {
+  ChatApiError,
+  ChatConnectionError,
+  getChatHistory,
+  sendChatMessage,
+} from './api/chat'
 import { getHealth } from './api/health'
 import type { ChatMessageResponse } from './types/chat'
 import type { HealthResponse } from './types/health'
 
 type ApiState = 'checking' | 'online' | 'offline'
+const conversationStorageKey = 'aura.conversationId'
 type Message = Pick<ChatMessageResponse, 'role' | 'content' | 'created_at'> | {
   role: 'user'
   content: string
@@ -37,6 +43,41 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    let active = true
+    let savedConversationId: string | null = null
+    try {
+      savedConversationId = window.localStorage.getItem(conversationStorageKey)
+    } catch {
+      return
+    }
+    if (!savedConversationId) return
+
+    getChatHistory(savedConversationId)
+      .then((history) => {
+        if (!active) return
+        setConversationId(history.conversation_id)
+        setMessages(history.messages)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        if (error instanceof ChatApiError && error.status === 404) {
+          try {
+            window.localStorage.removeItem(conversationStorageKey)
+          } catch {
+            // Storage may be disabled; the current session can still continue.
+          }
+          return
+        }
+        setChatError('AURA could not restore this conversation. Your saved conversation ID is kept.')
+        if (error instanceof ChatConnectionError) setApiState('offline')
+      })
+
+    return () => {
+      active = false
+    }
+  }, [])
+
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const message = draft.trim()
@@ -54,6 +95,11 @@ export default function App() {
         message,
       })
       setConversationId(reply.conversation_id)
+      try {
+        window.localStorage.setItem(conversationStorageKey, reply.conversation_id)
+      } catch {
+        // The conversation remains available until this page is closed.
+      }
       setMessages((current) => [...current, reply])
       setApiState('online')
     } catch (error) {

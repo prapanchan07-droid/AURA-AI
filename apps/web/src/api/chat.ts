@@ -1,4 +1,8 @@
-import type { ChatMessageRequest, ChatMessageResponse } from '../types/chat'
+import type {
+  ChatHistoryResponse,
+  ChatMessageRequest,
+  ChatMessageResponse,
+} from '../types/chat'
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 
@@ -17,6 +21,21 @@ export class ChatConnectionError extends Error {
     super('Could not connect to the AURA API')
     this.name = 'ChatConnectionError'
   }
+}
+
+export async function getChatHistory(conversationId: string): Promise<ChatHistoryResponse> {
+  let response: Response
+  try {
+    response = await fetch(
+      `${apiBaseUrl}/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+    )
+  } catch {
+    throw new ChatConnectionError()
+  }
+  if (!response.ok) {
+    throw new ChatApiError(response.status)
+  }
+  return response.json() as Promise<ChatHistoryResponse>
 }
 
 export async function sendChatMessage(
