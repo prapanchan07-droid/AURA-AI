@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { sendChatMessage } from './api/chat'
+import { ChatApiError, ChatConnectionError, sendChatMessage } from './api/chat'
 import { getHealth } from './api/health'
 import type { ChatMessageResponse } from './types/chat'
 import type { HealthResponse } from './types/health'
@@ -56,9 +56,21 @@ export default function App() {
       setConversationId(reply.conversation_id)
       setMessages((current) => [...current, reply])
       setApiState('online')
-    } catch {
-      setChatError('Your message could not reach AURA. Check the API connection and try again.')
-      setApiState('offline')
+    } catch (error) {
+      setMessages((current) => current.slice(0, -1))
+      setDraft(message)
+      if (error instanceof ChatConnectionError) {
+        setChatError('AURA is unreachable. Your message is back in the draft.')
+        setApiState('offline')
+      } else if (error instanceof ChatApiError) {
+        setApiState('online')
+        setChatError(error.status === 422
+          ? 'AURA could not accept that message. Edit it and try again.'
+          : 'AURA received the request but could not reply. Your message is back in the draft.')
+      } else {
+        setApiState('online')
+        setChatError('AURA returned an unreadable reply. Your message is back in the draft.')
+      }
     } finally {
       setSending(false)
     }
@@ -116,7 +128,10 @@ export default function App() {
           <textarea
             id="chat-message"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setChatError(undefined)
+            }}
             placeholder="Write a message…"
             maxLength={4000}
             rows={2}
