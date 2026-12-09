@@ -24,7 +24,7 @@ cd apps/api
 py -3.11 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-python -m uvicorn aura_api.main:app --reload --port 8000
+python -m uvicorn aura_api.main:app --reload --port 8000 --env-file .env
 ```
 
 In a second terminal from the repository root, install and start the web app:
@@ -44,7 +44,9 @@ The web app is at <http://localhost:5173>. The API health route is <http://local
 
 Send `POST /api/v1/chat/messages` with a `message` and optional `locale`. The response includes a `conversation_id`; pass it on later requests to continue that conversation. `GET /api/v1/chat/conversations/{conversation_id}/messages` returns the stored transcript. The web client remembers the active conversation ID locally and restores its transcript when reopened.
 
-The starter uses a credential-free echo adapter behind the `ChatProvider` interface. It does not call an external LLM. Conversation storage uses an in-memory repository when `AURA_DATABASE_URL` is unset; that mode loses history when the API process restarts. For PostgreSQL or Supabase persistence:
+The starter uses a credential-free echo adapter behind the `ChatProvider` interface when no LLM is configured. For any OpenAI-compatible chat-completions endpoint, set `AURA_LLM_BASE_URL` and `AURA_LLM_MODEL` in the local `.env`; set `AURA_LLM_API_KEY` there when the endpoint requires a key. The adapter sends stored conversation history and the optional locale. No vendor SDK is required, and credentials must not go in Git. Copy `.env.example` to `.env` before first use; leave provider settings blank to keep using the echo adapter.
+
+Conversation storage uses an in-memory repository when `AURA_DATABASE_URL` is unset; that mode loses history when the API process restarts. For PostgreSQL or Supabase persistence:
 
 1. Copy `.env.example` to `.env` and set `AURA_DATABASE_URL` to your database connection string.
 2. Apply `apps/api/migrations/0001_conversation_storage.sql` using the database SQL console or `psql`.

@@ -16,7 +16,8 @@ from aura_api.conversations import (
     MessageRole,
 )
 from aura_api.postgres import PostgresConversationRepository
-from aura_api.providers.chat import ChatProvider, EchoChatProvider
+from aura_api.providers.chat import ChatProvider, ChatTurn, EchoChatProvider
+from aura_api.providers.chat_completions import OpenAICompatibleChatProvider
 
 
 @asynccontextmanager
@@ -28,10 +29,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     else:
         repository = InMemoryConversationRepository()
+    try:
+        provider = create_chat_provider()
+    except Exception:
+        close_repository = getattr(repository, "close", None)
+        if close_repository is not None:
+            await close_repository()
+        raise
     app.state.conversation_repository = repository
+    app.state.chat_provider = provider
     try:
         yield
     finally:
+        close_provider = getattr(provider, "close", None)
+        if close_provider is not None:
+            await close_provider()
         close = getattr(repository, "close", None)
         if close is not None:
             await close()
@@ -95,12 +107,20 @@ class ChatHistoryResponse(BaseModel):
     messages: list[ChatHistoryMessage]
 
 
-chat_provider: ChatProvider = EchoChatProvider()
+def create_chat_provider() -> ChatProvider:
+    base_url = os.getenv("AURA_LLM_BASE_URL")
+    model = os.getenv("AURA_LLM_MODEL")
+    api_key = os.getenv("AURA_LLM_API_KEY")
+    if not base_url and not model and not api_key:
+        return EchoChatProvider()
+    if not base_url or not model:
+        raise RuntimeError("AURA_LLM_BASE_URL and AURA_LLM_MODEL are required to configure an LLM")
+    return OpenAICompatibleChatProvider(base_url=base_url, model=model, api_key=api_key)
 
 
-def get_chat_provider() -> ChatProvider:
-    """Return the active adapter; replace this dependency to configure a provider."""
-    return chat_provider
+def get_chat_provider(request: Request) -> ChatProvider:
+    """Return the active adapter configured for this API process."""
+    return request.app.state.chat_provider
 
 
 def get_conversation_repository(request: Request) -> ConversationRepository:
@@ -128,7 +148,10 @@ async def create_chat_message(
         existing_messages = await repository.read_messages(request.conversation_id)
         if existing_messages is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
-    content = await provider.reply(request.message, request.locale)
+        history = [ChatTurn(role=item.role, content=item.content) for item in existing_messages]
+    else:
+        history = []
+    content = await provider.reply(request.message, request.locale, history)
     try:
         conversation_id, _, assistant_message = await repository.store_exchange(
             request.conversation_id,
