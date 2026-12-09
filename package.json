@@ -1,0 +1,11 @@
+{
+  "name": "aura-ai",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/web"],
+  "scripts": {
+    "dev:web": "npm run dev --workspace @aura/web",
+    "build:web": "npm run build --workspace @aura/web",
+    "preview:web": "npm run preview --workspace @aura/web"
+  }
+}

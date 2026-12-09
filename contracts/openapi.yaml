@@ -1,0 +1,106 @@
+openapi: 3.1.0
+info:
+  title: AURA AI API
+  version: 0.2.0
+  description: Shared API contract for the AURA AI starter and chat milestone.
+servers:
+  - url: http://localhost:8000
+paths:
+  /api/v1/chat/messages:
+    post:
+      operationId: createChatMessage
+      summary: Send a message and receive a provider-generated reply.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageRequest'
+      responses:
+        '200':
+          description: The assistant reply and conversation identifier.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageResponse'
+        '422':
+          description: The request is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: Report whether the AURA API process is responding.
+      responses:
+        '200':
+          description: The API process is healthy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  schemas:
+    ChatMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        conversation_id:
+          type: [string, 'null']
+          format: uuid
+          description: Omit to start a conversation; send the returned ID to continue it.
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          pattern: '.*\S.*'
+        locale:
+          type: [string, 'null']
+          minLength: 2
+          maxLength: 35
+          description: Optional BCP 47 language tag used by multilingual providers.
+    ChatMessageResponse:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, message_id, role, content, created_at]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          const: assistant
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ValidationError:
+      type: object
+      description: FastAPI validation error envelope.
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status, service, version]
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          const: aura-api
+        version:
+          type: string
+          const: 0.1.0

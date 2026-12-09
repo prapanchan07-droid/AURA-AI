@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aura-api"
+version = "0.1.0"
+description = "FastAPI service for AURA AI"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi[standard]>=0.165,<0.166",
+]
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.14,<0.15",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aura_api"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
