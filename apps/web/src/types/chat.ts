@@ -1,8 +1,11 @@
 // Keep these types aligned with contracts/openapi.yaml.
 export interface ChatMessageRequest {
-  conversation_id?: string
+  conversation_id?: string | null
   message: string
-  locale?: string
+  locale?: string | null
+  provider?: string | null
+  model?: string | null
+  interrupted_reply?: string | null
 }
 
 export interface ChatMessageResponse {
@@ -11,6 +14,8 @@ export interface ChatMessageResponse {
   role: 'assistant'
   content: string
   created_at: string
+  provider?: string | null
+  model?: string | null
 }
 
 export interface ChatHistoryMessage {

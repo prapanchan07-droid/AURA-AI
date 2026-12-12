@@ -1,8 +1,11 @@
 openapi: 3.1.0
 info:
   title: AURA AI API
-  version: 0.3.0
-  description: Shared API contract for the AURA AI starter and persistent chat milestone.
+  version: 0.4.0
+  description: Shared API contract for the AURA AI starter, persistent chat, and provider-neutral speech.
+externalDocs:
+  description: WebSocket contract for continuous voice sessions (not expressible in OpenAPI).
+  url: voice-session.md
 servers:
   - url: http://localhost:8000
 paths:
@@ -10,6 +13,12 @@ paths:
     post:
       operationId: createChatMessage
       summary: Send a message and receive a provider-generated reply.
+      description: >-
+        When the server has Supabase auth configured, a Supabase access token is required and
+        conversations are private to their user. Otherwise no token is needed.
+      security:
+        - bearerAuth: []
+        - {}
       requestBody:
         required: true
         content:
@@ -17,6 +26,42 @@ paths:
             schema:
               $ref: '#/components/schemas/ChatMessageRequest'
       responses:
+        '403':
+          description: The request's Origin header is not an allowed web origin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: The request body is larger than 64 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too many requests from this client.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Auth is configured and the access token is missing, invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The token could not be verified because Supabase Auth was unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '200':
           description: The assistant reply and conversation identifier.
           content:
@@ -30,15 +75,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/ValidationError'
         '404':
-          description: The supplied conversation ID does not exist.
+          description: The supplied conversation ID does not exist or belongs to another user.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotFoundError'
+        '502':
+          description: The chat provider failed, timed out or returned an empty or invalid reply. Nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/chat/conversations/{conversation_id}/messages:
     get:
       operationId: getChatHistory
       summary: Retrieve a conversation's stored messages in chronological order.
+      security:
+        - bearerAuth: []
+        - {}
       parameters:
         - name: conversation_id
           in: path
@@ -47,18 +101,195 @@ paths:
             type: string
             format: uuid
       responses:
+        '401':
+          description: Auth is configured and the access token is missing, invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The token could not be verified because Supabase Auth was unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '200':
           description: The conversation and its stored messages.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChatHistoryResponse'
+        '422':
+          description: The conversation ID is not a valid UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
         '404':
           description: The conversation does not exist.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotFoundError'
+  /api/v1/speech/transcriptions:
+    post:
+      operationId: createSpeechTranscription
+      summary: Transcribe an uploaded audio clip to text.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SpeechTranscriptionRequest'
+            encoding:
+              audio:
+                contentType: >-
+                  audio/webm, audio/ogg, audio/wav, audio/wave, audio/x-wav, audio/vnd.wave,
+                  audio/mpeg, audio/mp3, audio/mp4, audio/x-m4a, audio/m4a, audio/flac,
+                  audio/x-flac, video/mp4, video/webm
+      responses:
+        '403':
+          description: The request's Origin header is not an allowed web origin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too many requests from this client.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '200':
+          description: The recognized text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeechTranscriptionResponse'
+        '413':
+          description: The audio upload exceeds the maximum accepted size.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: >-
+            The part's Content-Type is not one of those listed under the request encoding
+            (parameters such as codecs are ignored).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: The request is invalid, for example a missing or empty audio part or a malformed locale.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+        '502':
+          description: The speech recognition provider failed or returned an invalid result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: No speech recognition provider is configured or available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/speech/syntheses:
+    post:
+      operationId: createSpeechSynthesis
+      summary: Synthesize speech audio from text.
+      description: >-
+        Separate from chat: a synthesis failure never affects a text reply or its storage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeechSynthesisRequest'
+      responses:
+        '403':
+          description: The request's Origin header is not an allowed web origin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: The request body is larger than 64 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too many requests from this client.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '200':
+          description: >-
+            The synthesized audio as the raw response body. Its media type is given by Content-Type;
+            optional metadata is returned in headers so the body stays binary.
+          headers:
+            X-Audio-Duration-Seconds:
+              description: Audio duration in seconds, when known.
+              schema:
+                type: number
+                exclusiveMinimum: 0
+            X-Audio-Sample-Rate-Hz:
+              description: Audio sample rate in hertz, when known.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            audio/*:
+              schema:
+                type: string
+                format: binary
+        '422':
+          description: The request is invalid, for example empty text or a malformed locale.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+        '502':
+          description: The speech synthesis provider failed or returned an invalid result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: No speech synthesis provider is configured or available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/providers:
+    get:
+      operationId: getProviders
+      summary: Report which providers are active (names only; never credentials or settings).
+      responses:
+        '200':
+          description: The active provider names. A chat provider with is_ai false is a placeholder such as echo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvidersResponse'
   /api/v1/health:
     get:
       operationId: getHealth
@@ -71,7 +302,45 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Supabase access token
   schemas:
+    ProviderStatus:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      properties:
+        provider:
+          type: [string, 'null']
+          description: Adapter name, or null when none is configured.
+        is_ai:
+          type: [boolean, 'null']
+          description: Chat only. False for the echo placeholder, which repeats input and is not an AI model.
+        strategy:
+          type: [string, 'null']
+          description: Streaming speech only, when several recognizers are routed. Otherwise null.
+        candidates:
+          type: [array, 'null']
+          items:
+            type: string
+          description: >-
+            Provider names a request may choose, preferred first, when there are several (chat,
+            streaming speech or batch speech). Otherwise null.
+    ProvidersResponse:
+      type: object
+      additionalProperties: false
+      required: [chat, streaming_speech, batch_speech]
+      properties:
+        chat:
+          $ref: '#/components/schemas/ProviderStatus'
+        streaming_speech:
+          $ref: '#/components/schemas/ProviderStatus'
+        batch_speech:
+          $ref: '#/components/schemas/ProviderStatus'
     ChatMessageRequest:
       type: object
       additionalProperties: false
@@ -91,6 +360,34 @@ components:
           minLength: 2
           maxLength: 35
           description: Optional BCP 47 language tag used by multilingual providers.
+        provider:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 64
+          description: >-
+            Optional preferred chat provider: claude, gemini, sarvam or openai_compatible (see
+            ProvidersResponse.chat.candidates). An unconfigured name is ignored. If a provider fails,
+            the others are tried. Without a preference, ta, te, kn, ml and hi locales use Sarvam
+            first when it is configured.
+        model:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+          description: >-
+            Optional preferred model, used only if listed for the provider in the server's
+            AURA_LLM_ALLOWED_MODELS (provider:model pairs). Otherwise the default is used.
+        is_barge_in:
+          type: boolean
+          default: false
+          description: >-
+            The user spoke over the previous reply. The new message is answered directly, and the
+            earlier point is picked up only if related.
+        interrupted_reply:
+          type: [string, 'null']
+          maxLength: 20000
+          description: >-
+            What the assistant had said when it was interrupted; implies a barge-in. The last
+            1200 characters are quoted to the model for this answer and are not stored.
     ChatMessageResponse:
       type: object
       additionalProperties: false
@@ -110,6 +407,12 @@ components:
         created_at:
           type: string
           format: date-time
+        provider:
+          type: [string, 'null']
+          description: The chat provider that actually produced this reply.
+        model:
+          type: [string, 'null']
+          description: The model used, or null for the echo placeholder.
     ChatHistoryMessage:
       type: object
       additionalProperties: false
@@ -138,6 +441,94 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChatHistoryMessage'
+    SpeechTranscriptionRequest:
+      type: object
+      description: Unknown multipart fields are ignored.
+      required: [audio]
+      properties:
+        audio:
+          type: string
+          format: binary
+          description: >-
+            Non-empty audio clip up to 25 MiB. Its part Content-Type identifies the format; MP4 audio
+            such as WhatsApp voice notes may be labeled video/mp4.
+        locale:
+          type: string
+          minLength: 2
+          maxLength: 35
+          description: Optional BCP 47 language tag hint, for example en-US. Omit to let the provider detect the language.
+        provider:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: >-
+            Optional preferred recognizer: sarvam, elevenlabs or openai. Without one, ta, te, kn, ml, hi
+            and auto-detect try Sarvam first, other locales ElevenLabs. Failures fall over to the
+            next configured recognizer.
+        model:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: >-
+            Optional preferred model, used only if listed in AURA_SPEECH_ASR_ALLOWED_MODELS. If it is
+            not listed, or it fails, the server default is used.
+    SpeechTranscriptionResponse:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: Recognized text. May be empty when no speech was detected.
+        detected_locale:
+          type: [string, 'null']
+          minLength: 2
+          maxLength: 35
+          description: BCP 47 language tag detected by the provider, when available.
+    SpeechSynthesisRequest:
+      type: object
+      additionalProperties: false
+      required: [text, locale]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          pattern: '.*\S.*'
+        locale:
+          type: string
+          minLength: 2
+          maxLength: 35
+          description: BCP 47 language tag of the text, for example en-US.
+        voice:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+          description: >-
+            Optional provider-neutral voice identifier. Omit or send null for the provider default.
+            Voice names are vendor-specific: Sarvam uses one only when provider is sarvam, and
+            ElevenLabs only a voice ID.
+        provider:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 64
+          description: >-
+            Optional preferred synthesizer: sarvam, elevenlabs or openai. Without one, ta, te, kn, ml and
+            hi try Sarvam first, other locales ElevenLabs. Failures fall over to the next.
+        model:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+          description: >-
+            Optional preferred model, used only if listed in AURA_SPEECH_TTS_ALLOWED_MODELS. If it is
+            not listed, or it fails, the server default is used.
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail:
+          type: string
     NotFoundError:
       type: object
       additionalProperties: false
@@ -168,4 +559,4 @@ components:
           const: aura-api
         version:
           type: string
-          const: 0.3.0
+          const: 0.4.0

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import httpx
 
-from aura_api.providers.chat import ChatTurn
+from aura_api.providers.chat import LOCALE_TAG, ChatTurn, build_adaptation_block
 
 
 class ChatCompletionResponseError(RuntimeError):
@@ -12,6 +12,8 @@ class ChatCompletionResponseError(RuntimeError):
 
 
 class OpenAICompatibleChatProvider:
+    provider_name = "openai_compatible"
+
     def __init__(
         self,
         base_url: str,
@@ -26,6 +28,10 @@ class OpenAICompatibleChatProvider:
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
         self._owns_client = client is None
 
+    @property
+    def model_name(self) -> str:
+        return self._model
+
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
@@ -35,15 +41,20 @@ class OpenAICompatibleChatProvider:
         message: str,
         locale: str | None = None,
         history: Sequence[ChatTurn] = (),
+        model: str | None = None,
+        context: str | None = None,
     ) -> str:
+        system: list[str] = []
+        if locale and LOCALE_TAG.match(locale):  # never put free text into the system prompt
+            system.append(f"Reply in the language identified by this BCP 47 tag: {locale}.")
+        adaptation = build_adaptation_block(message, history)
+        if adaptation:
+            system.append(adaptation)
+        if context:
+            system.append(context)
         messages: list[dict[str, str]] = []
-        if locale:
-            messages.append(
-                {
-                    "role": "system",
-                    "content": f"Reply in the language identified by this BCP 47 tag: {locale}.",
-                }
-            )
+        if system:
+            messages.append({"role": "system", "content": "\n".join(system)})
         messages.extend({"role": turn.role, "content": turn.content} for turn in history)
         messages.append({"role": "user", "content": message})
 
@@ -51,7 +62,7 @@ class OpenAICompatibleChatProvider:
         response = await self._client.post(
             f"{self._base_url}/chat/completions",
             headers=headers,
-            json={"model": self._model, "messages": messages},
+            json={"model": model or self._model, "messages": messages},
         )
         response.raise_for_status()
         try:

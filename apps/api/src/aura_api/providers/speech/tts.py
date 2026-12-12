@@ -11,6 +11,10 @@ class SpeechSynthesisRequest:
     """BCP 47 language tag, e.g. ``en-US``."""
     voice: str | None = None
     """Optional provider-neutral voice identifier; ``None`` uses the provider default."""
+    model: str | None = None
+    """Requested model; adapters use it only if the server allows it, else their default."""
+    provider: str | None = None
+    """Preferred provider name; honored only when several are configured."""
 
 
 @dataclass(frozen=True, slots=True)

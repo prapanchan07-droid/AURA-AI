@@ -11,5 +11,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
+.ai/handoffs/
 .DS_Store
 Thumbs.db
