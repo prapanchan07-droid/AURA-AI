@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from aura_api.providers.chat import ChatProvider, ChatProviderError, ChatTurn
 from aura_api.providers.retry import with_retry
+from aura_api.providers.search import SearchSession, needs_web_search
 from aura_api.providers.speech.capabilities import INDIC_LANGUAGES, primary_language
 
 logger = logging.getLogger("aura_api.chat.router")
@@ -52,6 +53,19 @@ class ChatHealth:
 
 def _name(provider: object) -> str:
     return getattr(provider, "provider_name", "unknown")
+
+
+async def _with_search(
+    provider: ChatProvider, options: dict, message: str, search: SearchSession
+) -> dict:
+    """Give a tool-capable provider the search session; put results in the prompt for others."""
+    search.begin_attempt()
+    if getattr(provider, "supports_web_search", False):
+        return {**options, "search": search}
+    block = await search.context_for(message, wanted=needs_web_search(message))
+    if block is None:
+        return options
+    return {**options, "context": "\n".join(filter(None, (options.get("context"), block)))}
 
 
 class ChatRouter:
@@ -107,6 +121,7 @@ class ChatRouter:
         provider: str | None = None,
         model: str | None = None,
         context: str | None = None,
+        search: SearchSession | None = None,
     ) -> tuple[str, str, str | None]:
         """Return ``(reply, provider name, model)`` for whichever attempt succeeded."""
         retries = _RETRY_ATTEMPTS if _RETRYING_PROVIDERS & self._providers.keys() else 1
@@ -117,6 +132,8 @@ class ChatRouter:
                 options["context"] = context
 
             async def call(chosen=chosen, options=options) -> str:
+                if search is not None and _name(chosen) != "echo":
+                    options = await _with_search(chosen, options, message, search)
                 return await chosen.reply(message, locale, history, **options)
 
             try:

@@ -3,6 +3,7 @@
 Nothing here logs request bodies, headers, URLs, client addresses or exception messages.
 """
 
+import ipaddress
 import logging
 import math
 import os
@@ -11,8 +12,10 @@ import time
 from collections import deque
 from collections.abc import Callable
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from starlette.exceptions import HTTPException
+from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -21,6 +24,7 @@ logger = logging.getLogger("aura_api.security")
 DEFAULT_WEB_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 DEFAULT_REQUESTS_PER_MINUTE = 120
 DEFAULT_MAX_CONCURRENT = 6
+DEFAULT_SEARCHES_PER_MINUTE = 15
 MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024  # boundaries, headers and the small form fields
 MAX_JSON_BODY_BYTES = 64 * 1024  # 4000 characters of fully escaped text fits comfortably
@@ -102,6 +106,47 @@ class RequestLimiter:
             self._active[key] = remaining
         else:
             self._active.pop(key, None)
+
+
+def search_limiter_from_env() -> RequestLimiter:
+    """``AURA_SEARCH_RATE_LIMIT_PER_MINUTE`` web searches per user (or client). 0 disables."""
+    try:
+        per_minute = int(os.getenv("AURA_SEARCH_RATE_LIMIT_PER_MINUTE") or DEFAULT_SEARCHES_PER_MINUTE)
+    except ValueError:
+        per_minute = DEFAULT_SEARCHES_PER_MINUTE
+    return RequestLimiter(per_minute=max(0, per_minute), max_concurrent=0)
+
+
+def take_search_slot(limiter: RequestLimiter, key: tuple[str, str]) -> bool:
+    """Count one search against the caller's quota."""
+    if limiter.acquire(key) is not None:
+        return False
+    limiter.release(key)
+    return True
+
+
+def web_search_permitted(connection: HTTPConnection, user_id: UUID | None) -> bool:
+    """Search costs money: it needs a verified user, or, with auth off, a direct local caller.
+
+    A deployment that forgot to configure auth must not spend search credits for the public.
+    """
+    if user_id is not None:
+        return True
+    if getattr(connection.app.state, "auth", None) is not None:
+        return False
+    if "x-forwarded-for" in connection.headers or "forwarded" in connection.headers:
+        return False
+    try:
+        address = ipaddress.ip_address(connection.client.host if connection.client else "")
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def search_quota_key(connection: HTTPConnection, user_id: UUID | None) -> tuple[str, str]:
+    if user_id is not None:
+        return str(user_id), "user"
+    return (connection.client.host if connection.client else "unknown"), "client"
 
 
 def _header(scope: Scope, name: bytes) -> str | None:

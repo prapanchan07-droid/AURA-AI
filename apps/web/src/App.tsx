@@ -26,6 +26,7 @@ import {
 } from './api/chat'
 import { getHealth } from './api/health'
 import { getProviders } from './api/providers'
+import { likelyNeedsSearch } from './search'
 import {
   SpeechApiError,
   SpeechConnectionError,
@@ -90,6 +91,7 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [searching, setSearching] = useState(false)
   const [chatError, setChatError] = useState<string>()
   // Blank = detect the spoken language automatically (no manual selection needed).
   const [locale, setLocale] = useState('')
@@ -635,6 +637,7 @@ export default function App() {
       try {
         // Still queued when the user moved to another chat: do not post it there.
         if (conversationGenRef.current !== sendGen) return
+        setSearching(Boolean(providers?.web_search?.enabled) && likelyNeedsSearch(message))
         const preferredProvider =
           chatProviderRef.current !== 'auto' ? chatProviderRef.current : undefined
         const preferredModel = chatModelNameRef.current.trim() || undefined
@@ -742,6 +745,7 @@ export default function App() {
           activeChatAbortRef.current = null
         }
         activeChatSendingRef.current = false
+        setSearching(false)
         pendingSendsRef.current = Math.max(0, pendingSendsRef.current - 1)
         if (pendingSendsRef.current === 0) {
           setSending(false)
@@ -902,6 +906,7 @@ export default function App() {
               messages={messages}
               interim={voice.interim}
               sending={sending}
+              searching={searching}
               playingKey={playingMessage}
               synthesizingKey={synthesizingMessage}
               speakDisabled={apiState !== 'online' || synthesizingMessage !== undefined}

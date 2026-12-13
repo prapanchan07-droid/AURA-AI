@@ -11,6 +11,8 @@ from collections.abc import Sequence
 import httpx
 
 from aura_api.providers.chat import ChatProviderError, ChatTurn, build_adaptation_block
+from aura_api.providers.search import MAX_SEARCHES_PER_MESSAGE, TOOL_NAME, SearchSession
+from aura_api.providers.search.session import UNAVAILABLE
 from aura_api.providers.sarvam_chat import MAX_HISTORY_TURNS, build_system_prompt
 
 logger = logging.getLogger("aura_api.chat.gemini")
@@ -23,6 +25,7 @@ _MODEL_ID = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
 class GeminiChatProvider:
     provider_name = "gemini"
+    supports_web_search = True
 
     def __init__(
         self,
@@ -62,6 +65,7 @@ class GeminiChatProvider:
         history: Sequence[ChatTurn] = (),
         model: str | None = None,
         context: str | None = None,
+        search: SearchSession | None = None,
     ) -> str:
         system = build_system_prompt(locale)
         adaptation = build_adaptation_block(message, history)
@@ -69,6 +73,8 @@ class GeminiChatProvider:
             system = f"{system}\n{adaptation}"
         if context:
             system = f"{system}\n{context}"
+        if search:
+            system = f"{system}\n{search.system_note()}"
         turns = list(history[-MAX_HISTORY_TURNS:])
         while turns and turns[0].role != "user":  # a conversation must open with the user
             turns.pop(0)
@@ -83,7 +89,51 @@ class GeminiChatProvider:
             "contents": contents,
             "generationConfig": {"maxOutputTokens": self._max_output_tokens},
         }
+        if search:
+            payload["tools"] = [{"functionDeclarations": [_search_function(search)]}]
         name = self._model_id(model) if model else self._model
+        searches = 0
+        while True:
+            content, parts = await self._send(name, payload)
+            calls = [
+                part["functionCall"] for part in parts
+                if isinstance(part.get("functionCall"), dict)
+            ]
+            if not (search and calls) or searches >= MAX_SEARCHES_PER_MESSAGE:
+                break
+            answers = []
+            for call in calls:  # every call needs a response, even past the limit
+                found = None
+                if searches < MAX_SEARCHES_PER_MESSAGE and call.get("name") == TOOL_NAME:
+                    searches += 1
+                    arguments = call.get("args")
+                    query = arguments.get("query") if isinstance(arguments, dict) else None
+                    found = await search.run(query)
+                answer = {
+                    "name": call.get("name"),
+                    "response": {"result": found} if found else {"error": UNAVAILABLE},
+                }
+                if call.get("id"):
+                    answer["id"] = call["id"]
+                answers.append({"functionResponse": answer})
+            # The model's content goes back unchanged: it carries thought signatures.
+            contents.append({**content, "role": "model"})
+            contents.append({"role": "user", "parts": answers})
+            if searches >= MAX_SEARCHES_PER_MESSAGE:
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+        try:
+            text = "".join(
+                part["text"] for part in parts
+                if isinstance(part.get("text"), str) and not part.get("thought")
+            ).strip()
+        except TypeError:
+            raise ChatProviderError("The chat provider response had no usable reply") from None
+        if not text:
+            raise ChatProviderError("The chat provider returned an empty reply")
+        return text
+
+    async def _send(self, name: str, payload: dict) -> tuple[dict, list[dict]]:
+        """One ``generateContent`` call: the model's content and its parts."""
         try:
             response = await self._client.post(
                 f"{self._base_url}/v1beta/models/{name}:generateContent",
@@ -102,15 +152,23 @@ class GeminiChatProvider:
                 status_code=response.status_code,
             )
         try:
-            candidate = response.json()["candidates"][0]
-            parts = candidate["content"]["parts"]
-            text = "".join(
-                part["text"] for part in parts
-                if isinstance(part.get("text"), str) and not part.get("thought")
-            ).strip()
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            content = response.json()["candidates"][0]["content"]
+            parts = content["parts"]
+        except (ValueError, KeyError, IndexError, TypeError):
             # Includes blocked prompts, which carry no candidate or no content.
             raise ChatProviderError("The chat provider response had no usable reply") from None
-        if not text:
-            raise ChatProviderError("The chat provider returned an empty reply")
-        return text
+        if not isinstance(parts, list) or not all(isinstance(part, dict) for part in parts):
+            raise ChatProviderError("The chat provider response had no usable reply")
+        return content, parts
+
+
+def _search_function(search: SearchSession) -> dict:
+    return {
+        "name": TOOL_NAME,
+        "description": search.tool_description,
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"query": {"type": "STRING", "description": "The search query."}},
+            "required": ["query"],
+        },
+    }

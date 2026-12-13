@@ -11,6 +11,8 @@ import httpx
 
 from aura_api.providers.chat import ChatProviderError, ChatTurn, build_adaptation_block
 from aura_api.providers.retry import TRANSIENT_STATUS_CODES
+from aura_api.providers.search import MAX_SEARCHES_PER_MESSAGE, TOOL_NAME, SearchSession
+from aura_api.providers.search.session import UNAVAILABLE
 from aura_api.providers.sarvam_chat import MAX_HISTORY_TURNS, build_system_prompt
 
 logger = logging.getLogger("aura_api.chat.claude")
@@ -26,6 +28,7 @@ REFUSAL_REPLY = "I can't help with that request."
 
 class ClaudeChatProvider:
     provider_name = "claude"
+    supports_web_search = True
 
     def __init__(
         self,
@@ -58,6 +61,7 @@ class ClaudeChatProvider:
         history: Sequence[ChatTurn] = (),
         model: str | None = None,
         context: str | None = None,
+        search: SearchSession | None = None,
     ) -> str:
         system = build_system_prompt(locale)
         adaptation = build_adaptation_block(message, history)
@@ -65,18 +69,65 @@ class ClaudeChatProvider:
             system = f"{system}\n{adaptation}"
         if context:
             system = f"{system}\n{context}"
+        if search:
+            system = f"{system}\n{search.system_note()}"
         turns = list(history[-MAX_HISTORY_TURNS:])
         while turns and turns[0].role != "user":  # a conversation must open with the user
             turns.pop(0)
-        messages = [{"role": turn.role, "content": turn.content} for turn in turns]
+        messages: list[dict] = [{"role": turn.role, "content": turn.content} for turn in turns]
         messages.append({"role": "user", "content": message})
         # No sampling or thinking settings: which ones are accepted differs between models.
-        payload = {
+        payload: dict = {
             "model": model or self._model,
             "max_tokens": self._max_tokens,
             "system": system,
             "messages": messages,
         }
+        if search:
+            payload["tools"] = [_search_tool(search)]
+        searches = 0
+        while True:
+            content, stop_reason = await self._send(payload)
+            calls = [block for block in content if block.get("type") == "tool_use"]
+            if not (search and stop_reason == "tool_use" and calls):
+                break
+            if searches >= MAX_SEARCHES_PER_MESSAGE:
+                break
+            results = []
+            for call in calls:  # every tool_use needs a result, even past the limit
+                found = None
+                if searches < MAX_SEARCHES_PER_MESSAGE and call.get("name") == TOOL_NAME:
+                    searches += 1
+                    arguments = call.get("input")
+                    query = arguments.get("query") if isinstance(arguments, dict) else None
+                    found = await search.run(query)
+                result = {"type": "tool_result", "tool_use_id": call.get("id")}
+                result["content"] = found or UNAVAILABLE
+                if not found:
+                    result["is_error"] = True
+                results.append(result)
+            # The assistant content goes back unchanged, thinking blocks included.
+            messages.append({"role": "assistant", "content": content})
+            messages.append({"role": "user", "content": results})
+            if searches >= MAX_SEARCHES_PER_MESSAGE:
+                payload["tool_choice"] = {"type": "none"}  # now write the answer
+        if stop_reason == "refusal":
+            # A deliberate answer, not an outage: do not pass the request to another provider.
+            if search:
+                search.begin_attempt()  # no sources under a refusal
+            return REFUSAL_REPLY
+        try:
+            text = "".join(
+                block["text"] for block in content if block.get("type") == "text"
+            ).strip()
+        except (KeyError, TypeError):
+            raise ChatProviderError("The chat provider response had no usable reply") from None
+        if not text:
+            raise ChatProviderError("The chat provider returned an empty reply")
+        return text
+
+    async def _send(self, payload: dict) -> tuple[list[dict], str | None]:
+        """One Messages API call: the content blocks and the stop reason."""
         try:
             response = await self._client.post(self._url, headers=self._headers, json=payload)
         except httpx.HTTPError as error:
@@ -94,15 +145,22 @@ class ClaudeChatProvider:
             )
         try:
             data = response.json()
-            text = "".join(
-                block["text"] for block in data["content"] if block.get("type") == "text"
-            ).strip()
+            content = data["content"]
             stop_reason = data.get("stop_reason")
         except (ValueError, KeyError, TypeError, AttributeError):
             raise ChatProviderError("The chat provider response had no usable reply") from None
-        if stop_reason == "refusal":
-            # A deliberate answer, not an outage: do not pass the request to another provider.
-            return REFUSAL_REPLY
-        if not text:
-            raise ChatProviderError("The chat provider returned an empty reply")
-        return text
+        if not isinstance(content, list) or not all(isinstance(block, dict) for block in content):
+            raise ChatProviderError("The chat provider response had no usable reply")
+        return content, stop_reason
+
+
+def _search_tool(search: SearchSession) -> dict:
+    return {
+        "name": TOOL_NAME,
+        "description": search.tool_description,
+        "input_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "The search query."}},
+            "required": ["query"],
+        },
+    }

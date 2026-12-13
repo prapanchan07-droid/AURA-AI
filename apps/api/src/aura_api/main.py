@@ -47,6 +47,7 @@ from aura_api.providers.sarvam_chat import (
 )
 from aura_api.providers.profile import build_profile_block, update_profile
 from aura_api.providers.sarvam_chat import SarvamChatProvider
+from aura_api.providers.search import SearchSession, SerperClient
 from aura_api.providers.speech import SpeechRecognitionProvider, SpeechSynthesisProvider
 from aura_api.providers.speech.factory import (
     build_recognition_provider,
@@ -67,7 +68,11 @@ from aura_api.security import (
     RequestLimiter,
     SafeErrorMiddleware,
     allowed_web_origins,
+    search_limiter_from_env,
+    search_quota_key,
     silence_websocket_frame_logs,
+    take_search_slot,
+    web_search_permitted,
 )
 from aura_api.speech import GUARD_RESPONSES, ErrorResponse
 from aura_api.speech import router as speech_router
@@ -111,6 +116,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.chat_alternatives = alternatives
     app.state.chat_health = ChatHealth()
     app.state.chat_allowed_models = read_chat_allowed_models()
+    web_search = SerperClient.from_env()
+    app.state.web_search = web_search
+    app.state.search_limiter = search_limiter_from_env()
     speech_recognition = create_speech_recognition_provider()
     speech_synthesis = create_speech_synthesis_provider()
     app.state.speech_recognition_provider = speech_recognition
@@ -135,6 +143,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await close_provider()
         if auth is not None:
             await auth.close()
+        if web_search is not None:
+            await web_search.close()
         close = getattr(repository, "close", None)
         if close is not None:
             await close()
@@ -205,6 +215,13 @@ class ChatMessageRequest(BaseModel):
         return normalized
 
 
+class ChatSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    url: str
+
+
 class ChatMessageResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -215,6 +232,8 @@ class ChatMessageResponse(BaseModel):
     created_at: datetime
     provider: str | None = None  # what actually produced this reply
     model: str | None = None
+    # Web pages searched for this reply. Sent with the live reply only; history has none.
+    sources: list[ChatSource] = Field(default_factory=list)
 
 
 class ChatHistoryMessage(BaseModel):
@@ -447,12 +466,20 @@ class ProviderStatus(BaseModel):
     candidates: list[str] | None = None
 
 
+class WebSearchStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    provider: Literal["serper"] | None
+
+
 class ProvidersResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chat: ProviderStatus
     streaming_speech: ProviderStatus
     batch_speech: ProviderStatus
+    web_search: WebSearchStatus
 
 
 def _streaming_status(streaming: object | None) -> ProviderStatus:
@@ -499,6 +526,10 @@ async def get_providers(request: Request) -> ProvidersResponse:
         ),
         streaming_speech=_streaming_status(streaming),
         batch_speech=_batch_status(batch),
+        web_search=WebSearchStatus(
+            enabled=state.web_search is not None,
+            provider="serper" if state.web_search is not None else None,
+        ),
     )
 
 
@@ -539,8 +570,9 @@ async def create_chat_message(
     blocks = [build_barge_in_block(request.interrupted_reply, request.is_barge_in)]
     if profiled:
         blocks.append(await _profile_block(repository, user_id, history, request.message))
+    search = _search_session(http_request, user_id)
     content, used_provider, used_model = await _reply_with_preference(
-        http_request, provider, request, history, "\n".join(filter(None, blocks)) or None
+        http_request, provider, request, history, "\n".join(filter(None, blocks)) or None, search
     )
     try:
         conversation_id, _, assistant_message = await repository.store_exchange(
@@ -562,7 +594,20 @@ async def create_chat_message(
         created_at=assistant_message.created_at,
         provider=used_provider,
         model=used_model,
+        sources=[
+            ChatSource(title=source.title, url=source.url)
+            for source in (search.sources() if search else [])
+        ],
     )
+
+
+def _search_session(http_request: Request, user_id: UUID | None) -> SearchSession | None:
+    """Web search for this message, when configured and the caller may use it."""
+    state = http_request.app.state
+    if state.web_search is None or not web_search_permitted(http_request, user_id):
+        return None
+    key = search_quota_key(http_request, user_id)
+    return SearchSession(state.web_search, lambda: take_search_slot(state.search_limiter, key))
 
 
 def _next_profile(stored: dict | None, history: list[ChatTurn], message: str) -> dict:
@@ -601,6 +646,7 @@ async def _reply_with_preference(
     request: ChatMessageRequest,
     history: list[ChatTurn],
     context: str | None = None,
+    search: SearchSession | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Route one request across the configured providers. Returns what was used."""
     state = http_request.app.state
@@ -615,6 +661,7 @@ async def _reply_with_preference(
             request.provider,
             request.model,
             context=context,
+            search=search,
         )
     except ChatProviderError:
         logger.warning("No chat provider could reply")

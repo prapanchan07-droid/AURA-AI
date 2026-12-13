@@ -64,6 +64,7 @@ def _isolated_env(**values: str) -> mock._patch_dict:
                 "ELEVENLABS_API_KEY",
                 "GEMINI_API_KEY",
                 "ANTHROPIC_API_KEY",
+                "SERPER_API_KEY",
             )
         )
     }

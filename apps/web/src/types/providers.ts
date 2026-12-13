@@ -10,4 +10,5 @@ export interface ProvidersResponse {
   chat: ProviderStatus
   streaming_speech: ProviderStatus
   batch_speech: ProviderStatus
+  web_search?: { enabled: boolean; provider: string | null }
 }

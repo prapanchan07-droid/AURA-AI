@@ -14,6 +14,10 @@ paths:
       operationId: createChatMessage
       summary: Send a message and receive a provider-generated reply.
       description: >-
+        With SERPER_API_KEY set, the reply may use a web search (at most two per message,
+        rate limited per user or client). With auth off, only direct local callers search.
+        A failed or refused search never fails the request.
+
         When the server has Supabase auth configured, a Supabase access token is required and
         conversations are private to their user. Otherwise no token is needed.
       security:
@@ -406,7 +410,7 @@ components:
     ProvidersResponse:
       type: object
       additionalProperties: false
-      required: [chat, streaming_speech, batch_speech]
+      required: [chat, streaming_speech, batch_speech, web_search]
       properties:
         chat:
           $ref: '#/components/schemas/ProviderStatus'
@@ -414,6 +418,29 @@ components:
           $ref: '#/components/schemas/ProviderStatus'
         batch_speech:
           $ref: '#/components/schemas/ProviderStatus'
+        web_search:
+          $ref: '#/components/schemas/WebSearchStatus'
+    WebSearchStatus:
+      type: object
+      additionalProperties: false
+      required: [enabled, provider]
+      properties:
+        enabled:
+          type: boolean
+          description: True when the server has a search key. Who may search is checked per request.
+        provider:
+          type: [string, 'null']
+          enum: [serper, null]
+    ChatSource:
+      type: object
+      additionalProperties: false
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
     ChatMessageRequest:
       type: object
       additionalProperties: false
@@ -486,6 +513,15 @@ components:
         model:
           type: [string, 'null']
           description: The model used, or null for the echo placeholder.
+        sources:
+          type: array
+          default: []
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/ChatSource'
+          description: >-
+            Web pages searched for this reply; empty when no search was made. Not stored, so
+            conversation history does not include them.
     ChatHistoryMessage:
       type: object
       additionalProperties: false

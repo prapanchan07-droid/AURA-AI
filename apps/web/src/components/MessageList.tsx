@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { safeSources, sourceLabel } from '../search'
 import type { ChatMessageResponse } from '../types/chat'
 import { formatProviderName } from '../voice/language'
 import { CheckIcon, CopyIcon, SpeakerIcon, StopIcon } from './Icons'
@@ -10,12 +11,14 @@ export interface Message {
   message_id?: string
   provider?: ChatMessageResponse['provider']
   model?: ChatMessageResponse['model']
+  sources?: ChatMessageResponse['sources']
 }
 
 interface Props {
   messages: Message[]
   interim: string
   sending: boolean
+  searching: boolean
   playingKey: string | undefined
   synthesizingKey: string | undefined
   speakDisabled: boolean
@@ -70,6 +73,17 @@ export function MessageList(props: Props) {
                 </span>
               )}
               <p>{message.content}</p>
+              {message.role === 'assistant' && safeSources(message.sources).length > 0 && (
+                <ul className="message-sources" aria-label="Sources">
+                  {safeSources(message.sources).map((source) => (
+                    <li key={source.url}>
+                      <a href={source.url} target="_blank" rel="noopener noreferrer" title={source.title}>
+                        {sourceLabel(source)}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {message.role === 'assistant' && (
                 <div className="message-actions">
                   <button type="button" onClick={() => void copy(message.content, key)}>
@@ -92,7 +106,9 @@ export function MessageList(props: Props) {
           )
         })}
         {props.interim && <p className="typing interim" role="status">{props.interim}…</p>}
-        {props.sending && <p className="typing" role="status">AURA is thinking…</p>}
+        {props.sending && <p className="typing" role="status">
+            {props.searching ? 'Searching the web…' : 'AURA is thinking…'}
+          </p>}
       </div>
     </div>
   )

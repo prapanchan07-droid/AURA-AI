@@ -8,6 +8,11 @@ export interface ChatMessageRequest {
   interrupted_reply?: string | null
 }
 
+export interface ChatSource {
+  title: string
+  url: string
+}
+
 export interface ChatMessageResponse {
   conversation_id: string
   message_id: string
@@ -16,6 +21,8 @@ export interface ChatMessageResponse {
   created_at: string
   provider?: string | null
   model?: string | null
+  /** Web pages searched for this reply; only on the live response. */
+  sources?: ChatSource[]
 }
 
 export interface ChatHistoryMessage {
