@@ -144,12 +144,32 @@ class IntentTests(unittest.TestCase):
         ):
             self.assertTrue(needs_web_search(message, year=2026), message)
 
+    def test_tamil_and_new_release_questions_match(self) -> None:
+        for message in (
+            "ஏய், இப்ப என்னென்ன movies release ஆயிருக்கு தமிழ்நாட்டுல?",
+            "இப்ப என்ன நடக்குது",
+            "இப்போ தியேட்டர்ல என்ன ஓடுது",
+            "இன்று சென்னையில் என்ன விசேஷம்",
+            "புதிய படங்கள் சொல்லு",
+            "இந்த வாரம் என்ன ரிலீஸ்",
+            "ippo theatre la enna odudhu",
+            "indru enna special",
+            "puthiya padam enna vandhirukku",
+            "vijay padam release eppo",
+            "Any new movies now?",
+            "What is trending",
+            "Which films released recently",
+        ):
+            self.assertTrue(needs_web_search(message, year=2026), message)
+
     def test_ordinary_and_personal_talk_does_not(self) -> None:
         for message in (
             "I had a really bad day today and feel alone",
             "hello, how do I reverse a list in Python",
             "Explain photosynthesis",
             "naalaikku enna pannalam",
+            "இப்படி செய்வது எப்படி",
+            "I am new here",
         ):
             self.assertFalse(needs_web_search(message, year=2026), message)
 

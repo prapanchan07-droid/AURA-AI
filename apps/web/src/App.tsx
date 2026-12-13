@@ -843,7 +843,8 @@ export default function App() {
     { key: 'voice', message: voice.error, dismiss: voice.clearError },
   ]
   const statusNotes = [
-    voiceStatus,
+    // The visible thread already shows its own waiting line.
+    showThread && voiceStatus === 'AURA is thinking…' ? null : voiceStatus,
     activeSttNote,
     voice.listening && detection ? `Detected language: ${detection}` : null,
     voice.listening && voice.mode === 'batch'

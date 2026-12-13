@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 
 _STRONG = re.compile(
     r"\b(?:latest|news|headlines|weather|forecast|price of|prices?|stocks?|scores?|who won"
-    r"|release date|exchange rate|election results?|search (?:for|the web|online)|look ?up"
+    r"|release date|movies? release|released|exchange rate|election results?"
+    r"|search (?:for|the web|online)|look ?up"
     r"|google)\b",
     re.IGNORECASE,
 )
 _WEAK = re.compile(
     r"\b(?:today|tonight|yesterday|tomorrow|this (?:week|month|year)|current(?:ly)?|right now"
-    r"|recent(?:ly)?|upcoming)\b",
+    r"|recent(?:ly)?|upcoming|now|new|movies?|released?|trending|live|happening)\b",
     re.IGNORECASE,
 )
 _QUESTION = re.compile(
@@ -23,23 +24,28 @@ _QUESTION = re.compile(
     r"|give|find|list)\b",
     re.IGNORECASE,
 )
-# News, weather and price in the Indic languages AURA speaks, plus common romanized forms.
+# Freshness words (news, weather, price; in Tamil also now, today, new, films) in the Indic
+# languages AURA speaks, plus common romanized forms.
 # Matched as substrings because word boundaries do not work with Indic vowel signs.
 _INDIC = (
-    "செய்தி", "வானிலை", "விலை",  # Tamil
+    "செய்தி", "வானிலை", "விலை", "இப்போ", "இன்று", "புதிய", "ரிலீஸ்", "படம்", "படங்கள்",  # Tamil
     "వార్తలు", "వాతావరణం", "ధర ",  # Telugu
     "ಸುದ್ದಿ", "ಹವಾಮಾನ", "ಬೆಲೆ",  # Kannada
     "വാർത്ത", "കാലാവസ്ഥ",  # Malayalam
     "समाचार", "ख़बर", "खबर", "मौसम", "कीमत",  # Hindi
 )
-_ROMANIZED = re.compile(r"\b(?:vaanilai|vanilai|seithi|vilai|mausam|khabar)\b", re.IGNORECASE)
+_TAMIL_NOW = re.compile("இப்ப(?!டி)")  # "now", but not the very common "இப்படி" (like this)
+_ROMANIZED = re.compile(
+    r"\b(?:vaanilai|vanilai|seithi|vilai|mausam|khabar|ippo|indru|puthiya|release)\b",
+    re.IGNORECASE,
+)
 
 
 def needs_web_search(message: str, year: int | None = None) -> bool:
     year = year or datetime.now(timezone.utc).year
     if _STRONG.search(message) or _ROMANIZED.search(message):
         return True
-    if any(word in message for word in _INDIC):
+    if _TAMIL_NOW.search(message) or any(word in message for word in _INDIC):
         return True
     dated = _WEAK.search(message) or re.search(rf"\b{year}\b", message)
     return bool(dated and _QUESTION.search(message))

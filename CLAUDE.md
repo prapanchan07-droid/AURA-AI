@@ -57,13 +57,13 @@ Root: `C:\Users\vshar\AIML\my_project\AURA AI`. Keep `CONTEXT.md` and `CLAUDE.md
 - 0002 adds `aura_conversations.user_id uuid` NULL (index `(user_id, updated_at DESC)`) and `aura_user_profiles` (`user_id` PK, `profile jsonb`, `updated_at`; RLS on, API roles revoked), with FKs to `auth.users` when present. The API refuses to start on a database without it.
 
 ## F. Status (2026-12-13)
-Verified with mocks only: API ruff + 211 tests, web 78 Vitest tests and `build:web` (2026-12-13). No live provider or search call verified.
+Verified with mocks only: API ruff + 212 tests, web 78 Vitest tests and `build:web` (2026-12-13). No live provider or search call verified.
 - Round 1: fixed duplicate ElevenLabs finals, router replay/dedup and `stop` grace; added provider/model preferences and style adaptation; OpenAPI 0.4.0.
 - Round 2: web wired to 0.4.0 / v1.3 (`build:web` passed 2026-12-11); QA added adaptation, fallback and voice tests.
 - Round 3: backend security hardening (section F2) and config docs.
 - Round 4: Gemini chat, chat/TTS/batch-STT routers with retry and failover, locale-based routing. Round 5: Claude chat provider, primary when `ANTHROPIC_API_KEY` is set.
 - Round 6: Supabase auth, per-user conversations, migration 0002, barge-in context, user profile.
-- Round 7: full-viewport chat workspace, conversation list and delete. Round 8 (uncommitted): Serper web search with source links.
+- Round 7: full-viewport chat workspace, conversation list and delete. Round 8: Serper web search with source links.
 
 | Feature | Status |
 |---|---|
