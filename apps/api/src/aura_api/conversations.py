@@ -22,6 +22,24 @@ class StoredMessage:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationSummary:
+    conversation_id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+MAX_LISTED_CONVERSATIONS = 100
+_TITLE_LENGTH = 60
+
+
+def title_from_message(content: str) -> str:
+    """A one-line title taken from the conversation's first user message."""
+    text = " ".join(content.split())
+    return text if len(text) <= _TITLE_LENGTH else f"{text[: _TITLE_LENGTH - 1].rstrip()}\u2026"
+
+
 ProfileUpdater = Callable[[dict | None], dict]
 
 
@@ -48,6 +66,15 @@ class ConversationRepository(Protocol):
 
         ``None`` is the anonymous owner used when auth is off; it sees only unowned rows.
         """
+
+    async def list_conversations(self, user_id: UUID) -> list[ConversationSummary]:
+        """The user's own conversations, most recently used first.
+
+        There is deliberately no anonymous listing: it would show every visitor's chats.
+        """
+
+    async def delete_conversation(self, conversation_id: UUID, user_id: UUID | None = None) -> bool:
+        """Delete a conversation and its messages. False if ``user_id`` owns no such one."""
 
     async def read_profile(self, user_id: UUID) -> dict | None:
         """The user's stored profile counters, if any."""
@@ -95,6 +122,29 @@ class InMemoryConversationRepository:
             if not self._owns(conversation_id, user_id):
                 return None
             return list(self._messages[conversation_id])
+
+    async def list_conversations(self, user_id: UUID) -> list[ConversationSummary]:
+        async with self._lock:
+            summaries = [
+                ConversationSummary(
+                    conversation_id,
+                    title_from_message(messages[0].content),
+                    messages[0].created_at,
+                    messages[-1].created_at,
+                )
+                for conversation_id, messages in self._messages.items()
+                if messages and self._owners[conversation_id] == user_id
+            ]
+        summaries.sort(key=lambda item: item.updated_at, reverse=True)
+        return summaries[:MAX_LISTED_CONVERSATIONS]
+
+    async def delete_conversation(self, conversation_id: UUID, user_id: UUID | None = None) -> bool:
+        async with self._lock:
+            if not self._owns(conversation_id, user_id):
+                return False
+            del self._messages[conversation_id]
+            del self._owners[conversation_id]
+            return True
 
     def _owns(self, conversation_id: UUID, user_id: UUID | None) -> bool:
         return conversation_id in self._messages and self._owners[conversation_id] == user_id

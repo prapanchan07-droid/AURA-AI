@@ -15,7 +15,7 @@ Root: `C:\Users\vshar\AIML\my_project\AURA AI`. Keep `CONTEXT.md` and `CLAUDE.md
 
 ## C. Architecture
 - API base: `VITE_API_BASE_URL`, default `http://localhost:8000`.
-- Routes (`/api/v1`): GET `health`, GET `providers`, POST `chat/messages`, GET `chat/conversations/{id}/messages`, POST `speech/transcriptions`, POST `speech/syntheses`, WS `speech/sessions`.
+- Routes (`/api/v1`): GET `health`, GET `providers`, POST `chat/messages`, GET `chat/conversations` (+ `/{id}/messages`), DELETE `chat/conversations/{id}`, POST `speech/transcriptions`, POST `speech/syntheses`, WS `speech/sessions`.
 - Voice: mic -> 16 kHz PCM16 -> WS (`start`, audio, `stop`) -> server `ready/provider/interim/final/error/closed` -> each final is POSTed to `chat/messages` with the detected locale. Session default 540 s (clamp 30-590).
 - Batch fallback: if streaming is unavailable or locale unsupported, browser VAD sends WAV phrases to `speech/transcriptions`.
 - Streaming ASR: `factory.py` reads all selection config. Two or more eligible providers -> `AsrRouter` (Indian or unknown locale: Sarvam first; other known locale: ElevenLabs first; failover, circuit breaker, audio replay, dedup). Gemini Live joins only if named primary/fallback or sole provider. `AURA_SPEECH_STREAMING_PROVIDER` pins one.
@@ -24,8 +24,8 @@ Root: `C:\Users\vshar\AIML\my_project\AURA AI`. Keep `CONTEXT.md` and `CLAUDE.md
 - Batch ASR/TTS: `SttRouter`/`TtsRouter` (same locale order, OpenAI last; 2 attempts per vendor, then failover). TTS adapts: `bulbul:v2` rejected -> `bulbul:v3`; ElevenLabs uses `eleven_v3` for te/kn/ml. Sarvam REST STT suits clips under 30 s.
 - Adaptation: `build_adaptation_block` infers language, tone, length and stated preferences from the conversation's user messages.
 - Reasoning: system prompt (reply in user's language) + adaptation block + history (Claude, Gemini, Sarvam: last 40) + message; non-streaming. A Claude refusal returns a fixed reply, with no fallback. Sarvam effort default `low`; one retry without reasoning if the reply is empty due to length.
-- Persistence: user and assistant rows stored in one transaction only after a successful reply. History ordered by `ordinal`. Browser keeps `aura.conversationId` in localStorage. No conversation list.
-- Auth (`auth.py`): off unless a `SUPABASE_*` variable is set. On: chat and history need a bearer token (HS256 via `SUPABASE_JWT_SECRET`, else Supabase `/auth/v1/user` with URL + anon key); conversations are per user (others get 404); unowned rows are hidden. Speech routes, `providers` and `health` need no token. The web app sends none yet.
+- Persistence: user and assistant rows stored in one transaction only after a successful reply. History ordered by `ordinal`. Browser keeps `aura.conversationId` in localStorage. Titles come from the first user message (no title column, no rename); the list is signed-in only.
+- Auth (`auth.py`): off unless a `SUPABASE_*` variable is set. On: chat and history need a bearer token (HS256 via `SUPABASE_JWT_SECRET`, else Supabase `/auth/v1/user` with URL + anon key); conversations are per user (others get 404); unowned rows are hidden. Speech routes, `providers` and `health` need no token. The web app signs in with Supabase and sends the token (not on the voice socket).
 - Barge-in: `is_barge_in` / `interrupted_reply` add a delimited prompt block for that answer only.
 - Profile (`providers/profile.py`): signed-in users only; counters and fixed labels (register, vocabulary, structure, domain level), never message text. `AURA_USER_PROFILE_ENABLED=false` turns it off.
 
@@ -38,8 +38,8 @@ Root: `C:\Users\vshar\AIML\my_project\AURA AI`. Keep `CONTEXT.md` and `CLAUDE.md
 - Speech interfaces: `providers/speech/{asr,tts,streaming}.py`
 - Speech routing: `providers/speech/{factory,router,tts_router,capabilities}.py`
 - Speech adapters: `providers/speech/{sarvam_stt,elevenlabs_stt,gemini_live}.py` (streaming), `{rest_stt,sarvam_tts,elevenlabs_tts,openai,http}.py` (REST)
-- Frontend entry: `apps/web/index.html`, `apps/web/src/main.tsx`, `apps/web/src/App.tsx`, `apps/web/vite.config.ts`
-- Frontend API: `apps/web/src/api/{chat,health,providers,speech,voice}.ts`
+- Frontend entry: `apps/web/index.html`, `apps/web/src/main.tsx`, `apps/web/src/App.tsx` (state), `apps/web/src/components/*.tsx` (shell UI), `useConversations.ts`, `apps/web/vite.config.ts`
+- Frontend API: `apps/web/src/api/{auth,chat,conversations,health,providers,speech,voice}.ts`
 - Frontend types: `apps/web/src/types/{chat,health,providers,speech,voice}.ts`
 - Frontend voice: `apps/web/src/voice/{useVoiceSession,session,utterances,pcm,vad,language}.ts`, `capture-worklet.js`
 - Database: `apps/api/migrations/{0001_conversation_storage,0002_user_ownership_and_profiles}.sql`
@@ -55,14 +55,15 @@ Root: `C:\Users\vshar\AIML\my_project\AURA AI`. Keep `CONTEXT.md` and `CLAUDE.md
 - Verified DB has no profile, settings, memory, embedding or provider-config tables; pgvector is not installed.
 - 0002 adds `aura_conversations.user_id uuid` NULL (index `(user_id, updated_at DESC)`) and `aura_user_profiles` (`user_id` PK, `profile jsonb`, `updated_at`; RLS on, API roles revoked), with FKs to `auth.users` when present. The API refuses to start on a database without it.
 
-## F. Status (2026-12-13; all uncommitted)
-Verified with mocks only: API ruff + 176 unittests (2026-12-13); web 61 Vitest tests (2026-12-13, frontend). No successful live call yet.
+## F. Status (2026-12-13)
+Verified with mocks only: API ruff + 189 tests, web 76 Vitest tests and a local headless-browser run (2026-12-13). No live provider call verified.
 - Round 1: fixed duplicate ElevenLabs finals, router replay/dedup and `stop` grace; added provider/model preferences and style adaptation; OpenAPI 0.4.0.
 - Round 2: web wired to 0.4.0 / v1.3 (`build:web` passed 2026-12-11); QA added adaptation, fallback and voice tests.
 - Round 3: backend security hardening (section F2) and config docs.
 - Round 4: Gemini chat, chat/TTS/batch-STT routers with retry and failover, locale-based routing.
 - Round 5: Claude chat provider, primary when `ANTHROPIC_API_KEY` is set.
 - Round 6: Supabase auth, per-user conversations, migration 0002, barge-in context, user profile.
+- Round 7 (uncommitted): full-viewport chat workspace, conversation list and delete.
 
 | Feature | Status |
 |---|---|
@@ -70,7 +71,7 @@ Verified with mocks only: API ruff + 176 unittests (2026-12-13); web 61 Vitest t
 | Claude, Gemini and Sarvam-105B reasoning, multilingual replies, language detection | Implemented; mock tests; quality unverified |
 | Conversation history | Implemented; per user when auth is on; live Supabase writes and migration 0002 unverified |
 | TTS and batch STT (Sarvam, ElevenLabs, OpenAI) | On when a vendor key is set; mock tests; request shapes from docs only |
-| Supabase auth, barge-in context, user profile | Backend only; mock tests; no web support |
+| Supabase auth, barge-in context, user profile | Backend and web sign-in; mock tests |
 | Token streaming, avatar, vision, memory/embeddings | Not implemented |
 | LiveKit/WebRTC, pgvector, Redis, Unreal/MetaHuman | Planned |
 

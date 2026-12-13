@@ -8,7 +8,7 @@ describe('transcript storage boundary', () => {
       (match) => match[1]?.trim(),
     )
 
-    expect(writes).toEqual(["conversationStorageKey, reply.conversation_id"])
+    expect(writes).toEqual(["conversationStorageKey, conversationId"])
     expect(appSource).not.toMatch(/localStorage\.setItem\([^\n]*(?:message|transcript|content|text)/i)
   })
 

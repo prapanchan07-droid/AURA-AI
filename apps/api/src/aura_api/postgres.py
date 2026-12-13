@@ -9,9 +9,12 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from aura_api.conversations import (
+    MAX_LISTED_CONVERSATIONS,
     ConversationNotFound,
+    ConversationSummary,
     ProfileUpdater,
     StoredMessage,
+    title_from_message,
 )
 
 
@@ -162,6 +165,41 @@ class PostgresConversationRepository:
             )
             for row in rows
         ]
+
+    async def list_conversations(self, user_id: UUID) -> list[ConversationSummary]:
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                """SELECT c.id, c.created_at, c.updated_at, first.content
+                   FROM aura_conversations c
+                   JOIN LATERAL (
+                       SELECT left(m.content, 200) AS content FROM aura_chat_messages m
+                       WHERE m.conversation_id = c.id AND m.role = 'user'
+                       ORDER BY m.ordinal LIMIT 1
+                   ) first ON true
+                   WHERE c.user_id = $1
+                   ORDER BY c.updated_at DESC, c.id LIMIT $2""",
+                user_id,
+                MAX_LISTED_CONVERSATIONS,
+            )
+        return [
+            ConversationSummary(
+                row["id"],
+                title_from_message(row["content"]),
+                row["created_at"],
+                row["updated_at"],
+            )
+            for row in rows
+        ]
+
+    async def delete_conversation(self, conversation_id: UUID, user_id: UUID | None = None) -> bool:
+        async with self._pool.acquire() as connection:
+            deleted = await connection.fetchval(
+                "DELETE FROM aura_conversations WHERE id = $1 "
+                "AND user_id IS NOT DISTINCT FROM $2 RETURNING id",
+                conversation_id,
+                user_id,
+            )  # messages go with it (ON DELETE CASCADE)
+        return deleted is not None
 
     async def read_profile(self, user_id: UUID) -> dict | None:
         async with self._pool.acquire() as connection:

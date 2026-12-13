@@ -29,3 +29,14 @@ export interface ChatHistoryResponse {
   conversation_id: string
   messages: ChatHistoryMessage[]
 }
+
+export interface ConversationSummary {
+  conversation_id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ConversationListResponse {
+  conversations: ConversationSummary[]
+}

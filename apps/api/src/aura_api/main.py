@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -149,7 +149,7 @@ app.add_middleware(SafeErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_WEB_ORIGINS,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
     expose_headers=["Retry-After", "X-Audio-Duration-Seconds", "X-Audio-Sample-Rate-Hz"],
 )
@@ -231,6 +231,21 @@ class ChatHistoryResponse(BaseModel):
 
     conversation_id: UUID
     messages: list[ChatHistoryMessage]
+
+
+class ConversationSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversations: list[ConversationSummaryResponse]
 
 
 def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -637,3 +652,54 @@ async def get_chat_history(
             for message in messages
         ],
     )
+
+
+@app.get(
+    "/api/v1/chat/conversations",
+    response_model=ConversationListResponse,
+    responses={
+        401: {"model": ErrorResponse, "description": "A valid access token is required."},
+        503: {"model": ErrorResponse, "description": "Authentication is unavailable."},
+    },
+    tags=["chat"],
+)
+async def list_chat_conversations(
+    repository: ConversationRepository = Depends(get_conversation_repository),
+    user_id: UUID | None = Depends(current_user_id),
+) -> ConversationListResponse:
+    """The signed-in user's conversations, newest first. Empty when authentication is off."""
+    summaries = [] if user_id is None else await repository.list_conversations(user_id)
+    return ConversationListResponse(
+        conversations=[
+            ConversationSummaryResponse(
+                conversation_id=item.conversation_id,
+                title=item.title,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            for item in summaries
+        ]
+    )
+
+
+@app.delete(
+    "/api/v1/chat/conversations/{conversation_id}",
+    status_code=204,
+    response_class=Response,
+    responses={
+        401: {"model": ErrorResponse, "description": "A valid access token is required."},
+        403: {"model": ErrorResponse, "description": "Origin not allowed."},
+        503: {"model": ErrorResponse, "description": "Authentication is unavailable."},
+        404: {"model": ErrorResponse, "description": "The conversation does not exist."},
+    },
+    tags=["chat"],
+)
+async def delete_chat_conversation(
+    conversation_id: UUID,
+    repository: ConversationRepository = Depends(get_conversation_repository),
+    user_id: UUID | None = Depends(current_user_id),
+) -> Response:
+    """Permanently delete one conversation and its messages."""
+    if not await repository.delete_conversation(conversation_id, user_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return Response(status_code=204)

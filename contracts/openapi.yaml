@@ -86,6 +86,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/chat/conversations:
+    get:
+      operationId: listConversations
+      summary: List the signed-in user's conversations, newest first (empty when auth is off).
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        '401':
+          description: Auth is configured and the access token is missing, invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The token could not be verified because Supabase Auth was unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '200':
+          description: At most 100 conversations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationListResponse'
+  /api/v1/chat/conversations/{conversation_id}:
+    delete:
+      operationId: deleteConversation
+      summary: Permanently delete a conversation and its messages.
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '401':
+          description: Auth is configured and the access token is missing, invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The token could not be verified because Supabase Auth was unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '204':
+          description: Deleted.
+        '403':
+          description: The browser origin is not allowed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The conversation does not exist or belongs to someone else.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
+        '422':
+          description: The conversation ID is not a valid UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
   /api/v1/chat/conversations/{conversation_id}/messages:
     get:
       operationId: getChatHistory
@@ -441,6 +514,32 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChatHistoryMessage'
+    ConversationSummary:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, title, created_at, updated_at]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          description: Taken from the first user message.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ConversationListResponse:
+      type: object
+      additionalProperties: false
+      required: [conversations]
+      properties:
+        conversations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationSummary'
     SpeechTranscriptionRequest:
       type: object
       description: Unknown multipart fields are ignored.

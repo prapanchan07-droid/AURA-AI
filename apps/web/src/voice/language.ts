@@ -4,6 +4,7 @@ export const SUPPORTED_LOCALES = [
   { value: '', label: 'Auto-detect' },
   { value: 'en-IN', label: 'English (en-IN)' },
   { value: 'ta-IN', label: 'Tamil (ta-IN)' },
+  { value: 'hi-IN', label: 'Hindi (hi-IN)' },
   { value: 'te-IN', label: 'Telugu (te-IN)' },
   { value: 'kn-IN', label: 'Kannada (kn-IN)' },
   { value: 'ml-IN', label: 'Malayalam (ml-IN)' },

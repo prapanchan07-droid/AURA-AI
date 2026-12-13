@@ -1,4 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { AuthScreen } from './components/AuthScreen'
+import { Composer } from './components/Composer'
+import { CloseIcon, SidebarIcon } from './components/Icons'
+import { MessageList, type Message } from './components/MessageList'
+import { ModelMenu } from './components/ModelMenu'
+import { Sidebar, type ApiState } from './components/Sidebar'
+import { VoiceMenu, type OutputMode } from './components/VoiceMenu'
+import { deleteConversation } from './api/conversations'
 import {
   getInitialAuthUser,
   isSupabaseConfigured,
@@ -23,11 +31,10 @@ import {
   SpeechConnectionError,
   synthesizeSpeech,
 } from './api/speech'
-import type { ChatMessageResponse } from './types/chat'
+import type { ChatMessageResponse, ConversationSummary } from './types/chat'
 import type { HealthResponse } from './types/health'
 import type { ProvidersResponse } from './types/providers'
 import {
-  SUPPORTED_LOCALES,
   describeDetection,
   describeVoiceProvider,
   formatProviderName,
@@ -37,23 +44,14 @@ import {
 } from './voice/language'
 import type { UtteranceMeta } from './voice/utterances'
 import { useVoiceSession, type VoiceSpeechPreference } from './voice/useVoiceSession'
+import { useConversations } from './useConversations'
 
-type ApiState = 'checking' | 'online' | 'offline'
-type OutputMode = 'text_voice' | 'text' | 'voice'
 const baseConversationStorageKey = 'aura.conversationId'
-const presetLocaleValues = new Set<string>(SUPPORTED_LOCALES.map((item) => item.value))
+const NARROW_SCREEN = '(max-width: 800px)'
 
 function getConversationStorageKey(userId: string | null | undefined): string {
   return userId ? `${baseConversationStorageKey}.${userId}` : baseConversationStorageKey
 }
-
-type Message =
-  | Pick<ChatMessageResponse, 'role' | 'content' | 'created_at' | 'provider' | 'model'>
-  | {
-    role: 'user'
-    content: string
-    created_at: string
-  }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -95,10 +93,10 @@ export default function App() {
   const [chatError, setChatError] = useState<string>()
   // Blank = detect the spoken language automatically (no manual selection needed).
   const [locale, setLocale] = useState('')
-  const [customLocaleMode, setCustomLocaleMode] = useState(false)
   const [lastSpokenLocale, setLastSpokenLocale] = useState<string | null>(null)
   const [outputMode, setOutputMode] = useState<OutputMode>('text')
   const [showVoiceTranscript, setShowVoiceTranscript] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia(NARROW_SCREEN).matches)
   const [speechPreference, setSpeechPreference] = useState<VoiceSpeechPreference>('auto')
   const [streamingProviderChoice, setStreamingProviderChoice] = useState('auto')
   const [batchProviderChoice, setBatchProviderChoice] = useState('auto')
@@ -131,11 +129,17 @@ export default function App() {
   const chatQueueRef = useRef<Promise<void>>(Promise.resolve())
   const pendingSendsRef = useRef(0)
   const prevAuthUserIdRef = useRef<string | null | undefined>(undefined)
+  // The thread the microphone was started in; speech is never posted into a different one.
+  const voiceGenRef = useRef(0)
+  const newChatRef = useRef(handleNewConversation)
+
+  const conversations = useConversations(authUser?.id ?? null)
 
   // Keep refs synchronized for async callbacks and the long-lived voice session.
   useEffect(() => {
     sendMessageRef.current = sendMessage
     handleBargeInRef.current = handleBargeIn
+    newChatRef.current = handleNewConversation
     outputModeRef.current = outputMode
     chatProviderRef.current = chatModelChoice
     chatModelNameRef.current = chatModelName
@@ -150,6 +154,7 @@ export default function App() {
       handleBargeInRef.current()
     },
     onUtterance: (text, _id, meta?: UtteranceMeta) => {
+      if (voiceGenRef.current !== conversationGenRef.current) return Promise.resolve()
       if (meta?.detectedLocale) setLastSpokenLocale(meta.detectedLocale)
       return sendMessageRef.current(text, meta?.detectedLocale || locale)
     },
@@ -283,26 +288,44 @@ export default function App() {
       return
     }
 
+    const controller = loadConversation(savedConversationId)
+    return () => {
+      controller.abort()
+      if (historyAbortRef.current === controller) {
+        historyAbortRef.current = null
+      }
+    }
+  }, [authReady, conversationStorageKey])
+
+  function rememberConversation(conversationId: string | undefined) {
+    try {
+      if (conversationId) window.localStorage.setItem(conversationStorageKey, conversationId)
+      else window.localStorage.removeItem(conversationStorageKey)
+    } catch {
+      // Storage may be disabled; the current session can still continue.
+    }
+  }
+
+  function loadConversation(id: string): AbortController {
     const controller = new AbortController()
     historyAbortRef.current = controller
     const loadGen = conversationGenRef.current
     setLoadingHistory(true)
 
-    getChatHistory(savedConversationId, controller.signal)
+    getChatHistory(id, controller.signal)
       .then((history) => {
         if (controller.signal.aborted || conversationGenRef.current !== loadGen) return
         conversationIdRef.current = history.conversation_id
         setConversationId(history.conversation_id)
         setMessages(history.messages)
+        rememberConversation(history.conversation_id)
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || conversationGenRef.current !== loadGen) return
         if (error instanceof ChatApiError && error.status === 404) {
-          try {
-            window.localStorage.removeItem(conversationStorageKey)
-          } catch {
-            // Storage may be disabled; the current session can still continue.
-          }
+          rememberConversation(undefined)
+          conversations.forget(id)
+          setConversationId(undefined)
           return
         }
         if (error instanceof ChatApiError && error.status === 401) {
@@ -316,7 +339,7 @@ export default function App() {
         const safeDetail = error instanceof ChatApiError && error.detail ? sanitizeErrorText(error.detail) : ''
         const detail = safeDetail ? ` (${safeDetail})` : ''
         setChatError(
-          `AURA could not restore this conversation${detail}. Your saved conversation ID is kept.`,
+          `AURA could not open this conversation${detail}. Please try again.`,
         )
         if (error instanceof ChatConnectionError) setApiState('offline')
       })
@@ -325,14 +348,8 @@ export default function App() {
           setLoadingHistory(false)
         }
       })
-
-    return () => {
-      controller.abort()
-      if (historyAbortRef.current === controller) {
-        historyAbortRef.current = null
-      }
-    }
-  }, [authReady, conversationStorageKey])
+    return controller
+  }
 
   function stopPlayback() {
     audioRef.current?.pause()
@@ -524,7 +541,8 @@ export default function App() {
     }
   }
 
-  function handleNewConversation() {
+  /** Drops everything belonging to the thread on screen. */
+  function resetThread() {
     conversationGenRef.current += 1
     historyAbortRef.current?.abort()
     historyAbortRef.current = null
@@ -540,27 +558,49 @@ export default function App() {
     setChatCooldownSeconds(0)
     setChatError(undefined)
     setSpeechError(undefined)
+    void voice.stop()
     voice.clearError()
     stopPlayback()
     abortSynthesis()
-    try {
-      window.localStorage.removeItem(conversationStorageKey)
-    } catch {
-      // Ignore disabled storage.
-    }
   }
 
-  async function handleSend(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const message = draft.trim()
-    if (!message || sending || chatCooldownSeconds > 0) return
+  function closeDrawer() {
+    if (window.matchMedia(NARROW_SCREEN).matches) setSidebarOpen(false)
+  }
 
-    const trimmedLocale = locale.trim()
-    if (trimmedLocale && !isValidBcp47Locale(trimmedLocale)) {
-      setChatError('Enter a valid BCP 47 language tag (e.g. en-IN or ta-IN), or choose Auto-detect.')
-      return
+  function handleNewConversation() {
+    resetThread()
+    rememberConversation(undefined)
+    closeDrawer()
+  }
+
+  function handleSelectConversation(id: string) {
+    closeDrawer()
+    if (id === conversationIdRef.current) return
+    resetThread()
+    rememberConversation(id)
+    setConversationId(id) // highlight and title at once; history follows
+    loadConversation(id)
+  }
+
+  async function handleDeleteConversation(item: ConversationSummary) {
+    if (!window.confirm(`Delete “${item.title}”? This can’t be undone.`)) return
+    try {
+      await deleteConversation(item.conversation_id)
+    } catch (error) {
+      // 404: already gone, so drop it from the list all the same.
+      if (!(error instanceof ChatApiError && error.status === 404)) {
+        setChatError('AURA could not delete that chat. Please try again.')
+        return
+      }
     }
+    conversations.forget(item.conversation_id)
+    if (item.conversation_id === conversationIdRef.current) handleNewConversation()
+  }
 
+  async function handleSend() {
+    const message = draft.trim()
+    if (!message || sending || loadingHistory || chatCooldownSeconds > 0) return
     setDraft('')
     await sendMessage(message)
   }
@@ -573,14 +613,7 @@ export default function App() {
       return Promise.resolve()
     }
 
-    // Cancel any pending initial history load so it cannot overwrite messages sent right away.
-    const sendGen = conversationGenRef.current + (loadingHistory ? 1 : 0)
-    if (loadingHistory) {
-      conversationGenRef.current = sendGen
-      historyAbortRef.current?.abort()
-      historyAbortRef.current = null
-      setLoadingHistory(false)
-    }
+    const sendGen = conversationGenRef.current
 
     const optimisticMessage: Message = {
       role: 'user',
@@ -600,6 +633,8 @@ export default function App() {
       const interruptedReply = interruptedReplyRef.current
       interruptedReplyRef.current = null
       try {
+        // Still queued when the user moved to another chat: do not post it there.
+        if (conversationGenRef.current !== sendGen) return
         const preferredProvider =
           chatProviderRef.current !== 'auto' ? chatProviderRef.current : undefined
         const preferredModel = chatModelNameRef.current.trim() || undefined
@@ -640,16 +675,8 @@ export default function App() {
 
         conversationIdRef.current = reply.conversation_id
         setConversationId(reply.conversation_id)
-        try {
-          window.localStorage.setItem(conversationStorageKey, reply.conversation_id)
-        } catch {
-          // The conversation remains available until this page is closed.
-        }
-        let replyIndex = 0
-        setMessages((current) => {
-          replyIndex = current.length
-          return [...current, reply]
-        })
+        rememberConversation(reply.conversation_id)
+        setMessages((current) => [...current, reply])
         if (apiState !== 'online' && providers === null) {
           void getProviders().then(setProviders).catch(() => undefined)
         }
@@ -658,7 +685,7 @@ export default function App() {
         const activeOutputMode = outputModeRef.current
         if (activeOutputMode === 'text_voice' || activeOutputMode === 'voice') {
           const speakLocale = trimmedLocale || lastSpokenLocale || inferLocaleFromText(reply.content)
-          void handleSpeak(reply.content, `${reply.created_at}-${replyIndex}`, speakLocale)
+          void handleSpeak(reply.content, reply.message_id, speakLocale)
         }
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return
@@ -685,11 +712,7 @@ export default function App() {
           } else if (error.status === 404) {
             conversationIdRef.current = undefined
             setConversationId(undefined)
-            try {
-              window.localStorage.removeItem(conversationStorageKey)
-            } catch {
-              // Ignore storage error.
-            }
+            rememberConversation(undefined)
             const safeDetail = error.detail ? sanitizeErrorText(error.detail) : ''
             const detail = safeDetail ? ` (${safeDetail})` : ''
             setChatError(
@@ -714,6 +737,7 @@ export default function App() {
           setChatError('AURA returned an unreadable reply. Your message is back in the draft.')
         }
       } finally {
+        void conversations.refresh()
         if (activeChatAbortRef.current === chatController) {
           activeChatAbortRef.current = null
         }
@@ -727,6 +751,25 @@ export default function App() {
 
     chatQueueRef.current = task.catch(() => undefined)
     return task
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+      event.preventDefault()
+      newChatRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  function handleMic() {
+    if (voice.listening) {
+      void voice.stop()
+      return
+    }
+    voiceGenRef.current = conversationGenRef.current
+    void voice.start()
   }
 
   const detection = describeDetection(
@@ -746,37 +789,13 @@ export default function App() {
       ? `Batch VAD (${formatProviderName(providers?.batch_speech.provider)})`
       : describeVoiceProvider(voice.activeProvider)
 
-  const chatProviderLabel = providers
-    ? `${formatProviderName(providers.chat.provider)}${providers.chat.is_ai === false ? ' (Echo · not AI)' : ' (AI active)'}`
-    : apiState === 'checking'
-      ? 'Checking…'
-      : 'Unavailable'
-
-  const streamingCandidates = providers?.streaming_speech.candidates ?? []
-  const streamingStrategy = providers?.streaming_speech.strategy
-  const batchCandidates = providers?.batch_speech.candidates ?? []
-  const chatCandidates = providers?.chat.candidates ?? []
-  const streamingProviderLabel = providers?.streaming_speech.provider
-    ? formatProviderName(providers.streaming_speech.provider)
-    : 'not configured'
-  const batchProviderLabel = providers?.batch_speech.provider
-    ? formatProviderName(providers.batch_speech.provider)
-    : 'not configured'
-  const formatCandidatesNote = (items: string[]) =>
-    items.length > 1 ? ` [${items.map((item) => formatProviderName(item)).join(', ')}]` : ''
-  const providerNote = providers
-    ? `Chat: ${formatProviderName(providers.chat.provider)}${formatCandidatesNote(chatCandidates)}${providers.chat.is_ai === false ? ' (not AI)' : ''} · Live speech: ${streamingProviderLabel}${streamingStrategy ? ` (${streamingStrategy})` : ''}${formatCandidatesNote(streamingCandidates)} · Batch speech: ${batchProviderLabel}${formatCandidatesNote(batchCandidates)}`
-    : 'Provider status unavailable'
-
-  const selectLocaleValue = customLocaleMode
-    ? '__custom__'
-    : presetLocaleValues.has(locale)
-      ? locale
-      : '__custom__'
-  const customLocaleInvalid = Boolean(locale.trim() && !isValidBcp47Locale(locale))
-
   const transcriptVisible = outputMode !== 'voice' || showVoiceTranscript
-  const lastAssistantMessage = [...messages].reverse().find((m) => m.role === 'assistant')
+  const isEmpty = messages.length === 0 && !loadingHistory && !voice.interim
+  const showThread = !isEmpty && transcriptVisible
+  const title =
+    conversations.items.find((item) => item.conversation_id === conversationId)?.title ??
+    messages.find((message) => message.role === 'user')?.content ??
+    'New chat'
 
   if (supabaseConfigured && !authReady) {
     return (
@@ -792,506 +811,172 @@ export default function App() {
     )
   }
 
-  if (supabaseConfigured && authReady && !authUser) {
+  if (supabaseConfigured && !authUser) {
     return (
-      <main className="auth-screen">
-        <section className="auth-card" aria-label="Account sign in">
-          <div className="auth-brand">
-            <span className="auth-brand-mark" aria-hidden="true">A</span>
-            <span className="auth-brand-name">AURA AI</span>
-          </div>
-          <h1 className="auth-greeting">
-            {authMode === 'signin' ? 'Hi, Welcome Back!' : 'Create your AURA account'}
-          </h1>
-
-          <form className="auth-form" onSubmit={handleAuthSubmit}>
-            <label className="auth-field" htmlFor="auth-email">
-              <span>Username</span>
-              <input
-                id="auth-email"
-                type="email"
-                value={authEmail}
-                onChange={(event) => setAuthEmail(event.target.value)}
-                placeholder="you@example.com"
-                autoComplete="email"
-                required
-                disabled={authBusy}
-              />
-            </label>
-
-            <label className="auth-field" htmlFor="auth-password">
-              <span>Password</span>
-              <input
-                id="auth-password"
-                type="password"
-                value={authPassword}
-                onChange={(event) => setAuthPassword(event.target.value)}
-                placeholder="Enter your password"
-                autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
-                minLength={6}
-                required
-                disabled={authBusy}
-              />
-            </label>
-
-            <button className="auth-submit" type="submit" disabled={authBusy}>
-              {authBusy ? 'Please wait…' : authMode === 'signin' ? 'Login' : 'Create account'}
-            </button>
-          </form>
-
-          <div className="auth-divider" aria-hidden="true">
-            <span>Or</span>
-          </div>
-
-          <button
-            className="auth-google"
-            type="button"
-            onClick={() => void handleGoogleSignIn()}
-            disabled={authBusy}
-          >
-            <svg className="auth-google-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.64v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.9z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.96H1.28v3.11A12 12 0 0 0 12 24z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.26A7.2 7.2 0 0 1 4.9 12c0-.78.14-1.54.38-2.26V6.63H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.37l4-3.11z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.78c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.28 6.63l4 3.11c.95-2.85 3.6-4.96 6.72-4.96z"
-              />
-            </svg>
-            <span>Continue with Google</span>
-          </button>
-
-          <div className="auth-footer">
-            <span>{authMode === 'signin' ? 'New to AURA?' : 'Already have an account?'}</span>
-            <button
-              className="auth-switch"
-              type="button"
-              disabled={authBusy}
-              onClick={() => {
-                setAuthMode((current) => (current === 'signin' ? 'signup' : 'signin'))
-                setAuthError(undefined)
-                setAuthNotice(undefined)
-              }}
-            >
-              {authMode === 'signin' ? 'Create account' : 'Login'}
-            </button>
-          </div>
-
-          {authError && <p className="auth-error" role="alert">{authError}</p>}
-          {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
-        </section>
-      </main>
+      <AuthScreen
+        authMode={authMode}
+        email={authEmail}
+        password={authPassword}
+        busy={authBusy}
+        error={authError}
+        notice={authNotice}
+        onEmail={setAuthEmail}
+        onPassword={setAuthPassword}
+        onSubmit={handleAuthSubmit}
+        onGoogle={() => void handleGoogleSignIn()}
+        onToggleMode={() => {
+          setAuthMode((current) => (current === 'signin' ? 'signup' : 'signin'))
+          setAuthError(undefined)
+          setAuthNotice(undefined)
+        }}
+      />
     )
   }
 
+  const errors = [
+    { key: 'chat', message: chatError, dismiss: () => setChatError(undefined) },
+    { key: 'speech', message: speechError, dismiss: () => setSpeechError(undefined) },
+    { key: 'voice', message: voice.error, dismiss: voice.clearError },
+  ]
+  const statusNotes = [
+    voiceStatus,
+    activeSttNote,
+    voice.listening && detection ? `Detected language: ${detection}` : null,
+    voice.listening && voice.mode === 'batch'
+      ? 'Listening phrase by phrase: live streaming is not available for this setup or language.'
+      : null,
+  ].filter(Boolean)
+
   return (
-    <main className="shell">
-      <header className="topbar">
-        <a className="brand" href="#home" aria-label="AURA AI home">
-          <span className="brand-mark" aria-hidden="true">A</span>
-          <span>AURA</span>
-        </a>
-        <div className="topbar-right">
-          {supabaseConfigured && authUser ? (
-            <div className="auth-pill">
-              <span className="auth-user">{authUser.email ?? 'Signed in'}</span>
-              <button
-                className="auth-button"
-                type="button"
-                onClick={() => void handleSignOut()}
-                disabled={authBusy}
-              >
-                Sign out
-              </button>
-            </div>
-          ) : (
-            <span className="topbar-label">PERSONAL AI COMPANION</span>
-          )}
-        </div>
-      </header>
+    <div className="shell">
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onNewChat={handleNewConversation}
+        conversations={conversations.items}
+        listStatus={conversations.status}
+        signedIn={Boolean(authUser)}
+        activeId={conversationId}
+        onSelect={handleSelectConversation}
+        onDelete={(item) => void handleDeleteConversation(item)}
+        onReload={() => void conversations.refresh()}
+        apiState={apiState}
+        serviceVersion={health ? `${health.service} · v${health.version}` : null}
+        onRetry={() => {
+          void refreshConnection()
+          void conversations.refresh()
+        }}
+        userEmail={authUser ? authUser.email ?? 'Signed in' : null}
+        onSignOut={() => void handleSignOut()}
+        signOutBusy={authBusy}
+      />
 
-      <section className="hero" id="home">
-        <div className="eyebrow"><span className="eyebrow-dot" /> YOUR SPACE, YOUR AURA</div>
-        <h1>A little more<br /><span>understood.</span></h1>
-        <p className="intro">A thoughtful companion for the things you want to say, explore, and remember.</p>
-        <div className="orb-wrap" aria-hidden="true">
-          <div className="orb orb-glow" />
-          <div className="orb orb-core" />
-          <div className="orbit orbit-one" />
-          <div className="orbit orbit-two" />
-        </div>
-        <div className="connection" role="status">
-          <span className={`status-dot ${apiState}`} />
-          <span>{apiState === 'checking' ? 'Connecting to AURA' : apiState === 'online' ? 'AURA is ready' : 'API is offline'}</span>
-          {health && <span className="service-version">{health.service} · v{health.version}</span>}
-          {apiState === 'offline' && (
-            <button
-              className="retry-button"
-              type="button"
-              onClick={() => void refreshConnection()}
-            >
-              Retry
+      <main className={`workspace${showThread ? '' : ' is-empty'}`}>
+        <header className="workspace-header">
+          {!sidebarOpen && (
+            <button type="button" className="icon-button" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar">
+              <SidebarIcon />
             </button>
           )}
-        </div>
-      </section>
-
-      <section className="chat-panel" aria-labelledby="chat-title">
-        <div className="chat-heading">
-          <div>
-            <div className="eyebrow"><span className="eyebrow-dot" /> AURA CHAT</div>
-            <h2 id="chat-title">What’s on your mind?</h2>
-          </div>
-          <div className="chat-heading-actions">
-            {conversationId && <span className="conversation-label">Conversation active</span>}
-            <button
-              className="new-chat-button"
-              type="button"
-              onClick={handleNewConversation}
-              disabled={sending || voice.stopping}
-            >
-              New conversation
-            </button>
-          </div>
-        </div>
-
-        <div className="tool-bar" role="region" aria-label="AI and voice preferences">
-          <div className="tool-group">
-            <span className="tool-label">Output mode</span>
-            <div className="segmented-control" role="group" aria-label="Response output mode">
-              <button
-                type="button"
-                className={outputMode === 'text_voice' ? 'is-active' : undefined}
-                aria-pressed={outputMode === 'text_voice'}
-                onClick={() => setOutputMode('text_voice')}
-              >
-                Text + Voice
-              </button>
-              <button
-                type="button"
-                className={outputMode === 'text' ? 'is-active' : undefined}
-                aria-pressed={outputMode === 'text'}
-                onClick={() => setOutputMode('text')}
-              >
-                Text only
-              </button>
-              <button
-                type="button"
-                className={outputMode === 'voice' ? 'is-active' : undefined}
-                aria-pressed={outputMode === 'voice'}
-                onClick={() => setOutputMode('voice')}
-              >
-                Voice only
-              </button>
-            </div>
-          </div>
-
-          <label className="tool-select-field" htmlFor="chat-provider-select">
-            <span className="tool-label">Chat provider</span>
-            <select
-              id="chat-provider-select"
-              value={chatModelChoice}
-              onChange={(event) => setChatModelChoice(event.target.value)}
-            >
-              <option value="auto">Server default · {chatProviderLabel}</option>
-              {chatCandidates.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {formatProviderName(candidate)}
-                </option>
-              ))}
-              {providers?.chat.is_ai === false &&
-                !chatCandidates.includes('sarvam') &&
-                !chatCandidates.includes('gemini') && (
-                  <option value="sarvam" disabled>
-                    Sarvam / Gemini AI (configure API key on server)
-                  </option>
-                )}
-            </select>
-          </label>
-
-          <label className="tool-select-field" htmlFor="chat-model-input">
-            <span className="tool-label">Chat model (optional)</span>
-            <input
-              id="chat-model-input"
-              value={chatModelName}
-              onChange={(event) => setChatModelName(event.target.value)}
-              placeholder="Server default"
-              maxLength={100}
-              disabled={sending}
-            />
-          </label>
-
-          <label className="tool-select-field" htmlFor="speech-mode-select">
-            <span className="tool-label">Speech recognition</span>
-            <select
-              id="speech-mode-select"
-              value={speechPreference}
-              onChange={(event) => setSpeechPreference(event.target.value as VoiceSpeechPreference)}
-              disabled={voice.listening || voice.stopping}
-            >
-              <option value="auto">
-                Auto (Live: {streamingProviderLabel} · Batch: {batchProviderLabel})
-              </option>
-              <option value="streaming" disabled={providers !== null && !providers.streaming_speech.provider}>
-                Live streaming ({streamingProviderLabel})
-              </option>
-              <option value="batch" disabled={providers !== null && !providers.batch_speech.provider}>
-                Batch phrase VAD ({batchProviderLabel})
-              </option>
-            </select>
-          </label>
-
-          {streamingCandidates.length > 0 && speechPreference !== 'batch' && (
-            <label className="tool-select-field" htmlFor="streaming-provider-select">
-              <span className="tool-label">
-                Streaming recognizer{streamingStrategy ? ` (${streamingStrategy})` : ''}
-              </span>
-              <select
-                id="streaming-provider-select"
-                value={streamingProviderChoice}
-                onChange={(event) => setStreamingProviderChoice(event.target.value)}
-                disabled={voice.listening || voice.stopping}
-              >
-                <option value="auto">
-                  Server order{streamingStrategy ? ` · ${streamingStrategy}` : ''}
-                </option>
-                {streamingCandidates.map((candidate) => (
-                  <option key={candidate} value={candidate}>
-                    {formatProviderName(candidate)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {batchCandidates.length > 0 && speechPreference !== 'streaming' && (
-            <label className="tool-select-field" htmlFor="batch-provider-select">
-              <span className="tool-label">Batch recognizer</span>
-              <select
-                id="batch-provider-select"
-                value={batchProviderChoice}
-                onChange={(event) => setBatchProviderChoice(event.target.value)}
-                disabled={voice.listening || voice.stopping}
-              >
-                <option value="auto">Server default ({batchProviderLabel})</option>
-                {batchCandidates.map((candidate) => (
-                  <option key={candidate} value={candidate}>
-                    {formatProviderName(candidate)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-
-        {outputMode === 'voice' && (
-          <div className="voice-only-bar">
-            <span className="voice-only-summary">
-              {playingMessage
-                ? 'Speaking AURA’s reply…'
-                : synthesizingMessage
-                  ? 'Preparing speech audio…'
-                  : lastAssistantMessage
-                    ? 'Voice-only mode active. Replies are spoken automatically.'
-                    : 'Voice-only mode active. Start speaking or send a message.'}
-            </span>
-            <button
-              className="transcript-toggle"
-              type="button"
-              onClick={() => setShowVoiceTranscript((current) => !current)}
-            >
+          <ModelMenu
+            providers={providers}
+            unavailableLabel={apiState === 'checking' ? 'Checking…' : 'Unavailable'}
+            choice={chatModelChoice}
+            onChoice={setChatModelChoice}
+            model={chatModelName}
+            onModel={setChatModelName}
+          />
+          <h1 className="thread-title" title={title}>{title}</h1>
+          {outputMode === 'voice' && messages.length > 0 && (
+            <button type="button" className="link-button" onClick={() => setShowVoiceTranscript((current) => !current)}>
               {showVoiceTranscript ? 'Hide transcript' : `Show transcript (${messages.length})`}
             </button>
-          </div>
+          )}
+        </header>
+
+        {showThread ? (
+          messages.length === 0 && loadingHistory ? (
+            <div className="feed"><p className="typing column">Restoring your conversation…</p></div>
+          ) : (
+            <MessageList
+              messages={messages}
+              interim={voice.interim}
+              sending={sending}
+              playingKey={playingMessage}
+              synthesizingKey={synthesizingMessage}
+              speakDisabled={apiState !== 'online' || synthesizingMessage !== undefined}
+              onSpeak={(content, key) => void handleSpeak(content, key)}
+            />
+          )
+        ) : (
+          <section className="greeting">
+            <div className={`orb${voice.listening || playingMessage ? ' is-active' : ''}`} aria-hidden="true" />
+            <p className="greeting-small" role="status">
+              {isEmpty
+                ? 'Good to see you'
+                : playingMessage
+                  ? 'Speaking AURA’s reply…'
+                  : synthesizingMessage ? 'Preparing speech audio…' : sending ? 'AURA is thinking…' : 'Voice-only mode'}
+            </p>
+            <h2>{isEmpty ? 'What’s on your mind?' : 'Replies are spoken automatically.'}</h2>
+          </section>
         )}
 
-        <div
-          className={`messages${transcriptVisible ? '' : ' is-sr-only'}`}
-          aria-live="polite"
-          aria-relevant="additions text"
-        >
-          {loadingHistory && messages.length === 0 && (
-            <p className="empty-chat">Restoring your conversation…</p>
-          )}
-          {!loadingHistory && messages.length === 0 && (
-            <p className="empty-chat">Start with anything, in English, Tamil, Telugu, Kannada or Malayalam. Type, or press Start Listening and speak.</p>
-          )}
-          {messages.map((message, index) => (
-            <article className={`message message-${message.role}`} key={`${message.created_at}-${index}`}>
-              <span className="message-author">
-                {message.role === 'assistant'
-                  ? [
-                    'AURA',
-                    message.provider ? formatProviderName(message.provider) : null,
-                    message.model || null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                  : 'YOU'}
-              </span>
-              <p>{message.content}</p>
-              {message.role === 'assistant' && (
-                <button
-                  className="message-audio"
-                  type="button"
-                  disabled={apiState !== 'online' || synthesizingMessage !== undefined}
-                  onClick={() => void handleSpeak(message.content, `${message.created_at}-${index}`)}
-                >
-                  {playingMessage === `${message.created_at}-${index}`
-                    ? 'Stop audio'
-                    : synthesizingMessage === `${message.created_at}-${index}` ? 'Preparing audio…' : 'Listen'}
-                </button>
-              )}
-            </article>
-          ))}
-          {voice.interim && <p className="typing interim" role="status">{voice.interim}…</p>}
-          {sending && <p className="typing" role="status">AURA is thinking…</p>}
-        </div>
-
-        <form className="chat-form" onSubmit={handleSend}>
-          <label className="visually-hidden" htmlFor="chat-message">Your message</label>
-          <textarea
-            id="chat-message"
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value)
-              setChatError(undefined)
-            }}
-            placeholder="Write a message…"
-            maxLength={4000}
-            rows={2}
-            disabled={sending}
-          />
-          <div className="chat-form-bottom">
-            <span className="character-count">{draft.length}/4000</span>
-            <button type="submit" disabled={!draft.trim() || sending || chatCooldownSeconds > 0}>
-              {chatCooldownSeconds > 0
-                ? `Wait ${chatCooldownSeconds}s`
-                : sending
-                  ? 'Sending…'
-                  : 'Send'}{' '}
-              <span aria-hidden="true">↗</span>
-            </button>
-          </div>
-        </form>
-
-        <div className="speech-controls">
-          <div className="locale-controls">
-            <label className="locale-field" htmlFor="speech-locale-preset">
-              Language
-              <select
-                id="speech-locale-preset"
-                value={selectLocaleValue}
-                disabled={voice.listening || voice.stopping || synthesizingMessage !== undefined}
-                onChange={(event) => {
-                  const next = event.target.value
-                  if (next === '__custom__') {
-                    setCustomLocaleMode(true)
-                  } else {
-                    setCustomLocaleMode(false)
-                    setLocale(next)
-                  }
-                }}
-              >
-                {SUPPORTED_LOCALES.map((option) => (
-                  <option key={option.label} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-                <option value="__custom__">Custom BCP 47…</option>
-              </select>
-            </label>
-            {selectLocaleValue === '__custom__' && (
-              <label className="locale-field" htmlFor="speech-locale">
-                BCP 47 tag
-                <input
-                  id="speech-locale"
-                  value={locale}
-                  onChange={(event) => setLocale(event.target.value)}
-                  placeholder="e.g. hi-IN"
-                  maxLength={35}
-                  aria-invalid={customLocaleInvalid}
-                  disabled={voice.listening || voice.stopping || synthesizingMessage !== undefined}
-                />
-              </label>
+        <div className="dock">
+          <div className="column">
+            {providers?.chat.is_ai === false && (
+              <p className="banner" role="alert">
+                Echo mode: replies only repeat your message and are not AI. Configure a chat provider API key on the API server.
+              </p>
             )}
+            {errors.map((error) =>
+              error.message ? (
+                <div className="banner" role="alert" key={error.key}>
+                  <span>{error.message}</span>
+                  <button type="button" onClick={error.dismiss} aria-label={`Dismiss ${error.key} error`}>
+                    <CloseIcon />
+                  </button>
+                </div>
+              ) : null,
+            )}
+            {statusNotes.length > 0 && <p className="status-line" role="status">{statusNotes.join(' · ')}</p>}
+            <Composer
+              draft={draft}
+              onDraft={(value) => {
+                setDraft(value)
+                setChatError(undefined)
+              }}
+              onSend={() => void handleSend()}
+              sendBlocked={sending || loadingHistory}
+              cooldownSeconds={chatCooldownSeconds}
+              listening={voice.listening}
+              micBusy={voice.stopping}
+              micDisabled={
+                voice.stopping ||
+                (!voice.listening &&
+                  (apiState !== 'online' || loadingHistory || synthesizingMessage !== undefined))
+              }
+              onMic={handleMic}
+              controls={
+                <VoiceMenu
+                  outputMode={outputMode}
+                  onOutputMode={setOutputMode}
+                  speechPreference={speechPreference}
+                  onSpeechPreference={setSpeechPreference}
+                  streamingChoice={streamingProviderChoice}
+                  onStreamingChoice={setStreamingProviderChoice}
+                  batchChoice={batchProviderChoice}
+                  onBatchChoice={setBatchProviderChoice}
+                  locale={locale}
+                  onLocale={setLocale}
+                  providers={providers}
+                  locked={voice.listening || voice.stopping}
+                />
+              }
+            />
           </div>
-          <button
-            className={`record-button${voice.listening ? ' is-recording' : ''}`}
-            type="button"
-            onClick={voice.listening ? () => void voice.stop() : () => void voice.start()}
-            disabled={
-              (!voice.listening && (apiState !== 'online' || customLocaleInvalid)) ||
-              voice.stopping ||
-              synthesizingMessage !== undefined
-            }
-          >
-            {voice.stopping ? 'Stopping…' : voice.listening ? 'Stop Listening' : 'Start Listening'}
-          </button>
         </div>
-
-        {customLocaleInvalid && (
-          <p className="chat-error" role="alert">
-            Invalid BCP 47 language tag. Use format like en-IN, ta-IN, or zh-Hans-CN.
-          </p>
-        )}
-
-        {chatError && (
-          <div className="error-banner" role="alert">
-            <span>{chatError}</span>
-            <button type="button" onClick={() => setChatError(undefined)} aria-label="Dismiss chat error">
-              ×
-            </button>
-          </div>
-        )}
-        {speechError && (
-          <div className="error-banner" role="alert">
-            <span>{speechError}</span>
-            <button type="button" onClick={() => setSpeechError(undefined)} aria-label="Dismiss speech error">
-              ×
-            </button>
-          </div>
-        )}
-        {voice.error && (
-          <div className="error-banner" role="alert">
-            <span>{voice.error}</span>
-            <button type="button" onClick={voice.clearError} aria-label="Dismiss voice error">
-              ×
-            </button>
-          </div>
-        )}
-        {voiceStatus && (
-          <p className="provider-note voice-status" role="status">{voiceStatus}</p>
-        )}
-        {activeSttNote && (
-          <p className="provider-note voice-status" role="status">{activeSttNote}</p>
-        )}
-        {voice.listening && detection && (
-          <p className="provider-note language-indicator" role="status">Detected language: {detection}</p>
-        )}
-        {voice.listening && voice.mode === 'batch' && (
-          <p className="provider-note" role="status">
-            Listening phrase by phrase: live streaming is not available for this setup or language.
-          </p>
-        )}
-        {providers?.chat.is_ai === false && (
-          <p className="chat-error provider-warning" role="alert">
-            Echo mode: replies only repeat your message and are not AI. Configure a chat provider API key (such as Sarvam or Gemini) on the API server for real answers.
-          </p>
-        )}
-        <p className="provider-note">{providerNote}</p>
-      </section>
-
-      <footer className="footer"><span>Built to meet you where you are.</span><span>01 — AURA CORE</span></footer>
-    </main>
+      </main>
+    </div>
   )
 }
